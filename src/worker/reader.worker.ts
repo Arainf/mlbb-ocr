@@ -1,5 +1,10 @@
 /// <reference lib="webworker" />
 
+import {
+  AnchorLockManager,
+  applyAnchorTransform,
+  getAnchorSearchRoi,
+} from '../shared/anchorLocator.ts';
 import { PlayerValidator } from '../shared/playerValidator.ts';
 import { cropRectToPixels, createDefaultProfile, normalizeProfile } from '../shared/profile.ts';
 import { RollingFrameStats } from '../shared/stats.ts';
@@ -32,6 +37,7 @@ let profile: Profile = createDefaultProfile();
 let pipeline = new HudPipeline(profile);
 let playerReader = new PlayerFieldReader(profile.templates);
 let playerValidator = new PlayerValidator(profile.validation);
+const anchorLock = new AnchorLockManager(3000, 2);
 const onnx = new OnnxGlyphClassifier();
 const stats = new RollingFrameStats(300);
 
@@ -89,25 +95,57 @@ async function processSourceFrame(
   const start = performance.now();
   const now = start;
   const includePreviews = previewsEnabled && now - lastPreviewSentAt >= 66;
-  const scheduled = pipeline.getScheduledFields(tMs);
 
-  const anchorRect = cropRectToPixels(profile.anchor, width, height);
-  const crops: FrameCrops = {
-    anchor: cropRegionFromSource(source, 'anchor', anchorRect),
-  };
+  // Phase 8: Multi-scale anchor lock at session start & recalibration on drift
+  const baseAnchorPx = cropRectToPixels(profile.anchor, width, height);
+  if (profile.anchorRef && anchorLock.needsSearchRoi()) {
+    const searchRoiPx = getAnchorSearchRoi(baseAnchorPx, width, height);
+    const roiImg = cropRegionFromSource(source, 'anchor_search', searchRoiPx);
+    anchorLock.tryLock(roiImg, searchRoiPx, baseAnchorPx, profile.anchorRef, width, height, tMs);
+  }
 
-  for (const field of FIELD_NAMES) {
-    if (scheduled.has(field) || includePreviews) {
-      const rect = cropRectToPixels(profile.fields[field], width, height);
-      crops[field] = cropRegionFromSource(source, field, rect);
+  const transform = anchorLock.currentTransform;
+  const lockedAnchorRect = applyAnchorTransform(profile.anchor, profile.anchor, transform);
+  const anchorPx = cropRectToPixels(lockedAnchorRect, width, height);
+  const anchorCrop = cropRegionFromSource(source, 'anchor', anchorPx);
+
+  // If searching/recalibrating and not yet locked, pause all fields
+  let forceHidden = false;
+  if (profile.anchorRef) {
+    if (anchorLock.lockState !== 'locked') {
+      forceHidden = true;
+    } else {
+      const recheck = anchorLock.recheckLocked(anchorCrop, profile.anchorRef, tMs);
+      if (recheck.recalibrating) {
+        forceHidden = true;
+      }
     }
   }
 
-  const result = pipeline.processCrops(crops, tMs);
+  const scheduled = pipeline.getScheduledFields(tMs);
+  const crops: FrameCrops = {
+    anchor: anchorCrop,
+  };
+
+  if (!forceHidden) {
+    for (const field of FIELD_NAMES) {
+      if (scheduled.has(field) || includePreviews) {
+        const transformed = applyAnchorTransform(profile.fields[field], profile.anchor, transform);
+        const rect = cropRectToPixels(transformed, width, height);
+        crops[field] = cropRegionFromSource(source, field, rect);
+      }
+    }
+  }
+
+  // If forceHidden (searching/recalibrating), pass a blank anchor crop so pipeline pauses all fields
+  const pipelineCrops = forceHidden
+    ? { anchor: { width: 1, height: 1, data: new Uint8ClampedArray(4) } }
+    : crops;
+  const result = pipeline.processCrops(pipelineCrops, tMs);
 
   // Phase 7: crop only the 2 scheduled KDA players per frame (+ levels at 1/s)
   const playerInputs: PlayerCropInput[] = [];
-  if (result.hudVisible) {
+  if (result.hudVisible && !forceHidden) {
     const { kdaPlayers, readLevels } = playerReader.nextSchedule(tMs);
     const kdaSet = new Set<number>(kdaPlayers);
     for (let i = 0; i < PLAYER_COUNT; i++) {
@@ -116,24 +154,25 @@ async function processSourceFrame(
       if (!wantKda && !wantLevel) continue;
       const inp: PlayerCropInput = { index: i };
       if (wantKda) {
-        const rect = cropRectToPixels(profile.players[i].kda, width, height);
-        inp.kda = cropRegionFromSource(source, `p${i}_kda`, rect);
+        const transformed = applyAnchorTransform(profile.players[i].kda, profile.anchor, transform);
+        inp.kda = cropRegionFromSource(source, `p${i}_kda`, cropRectToPixels(transformed, width, height));
       }
       if (wantLevel) {
-        const rect = cropRectToPixels(profile.players[i].level, width, height);
-        inp.level = cropRegionFromSource(source, `p${i}_lvl`, rect);
+        const transformed = applyAnchorTransform(profile.players[i].level, profile.anchor, transform);
+        inp.level = cropRegionFromSource(source, `p${i}_lvl`, cropRectToPixels(transformed, width, height));
       }
       playerInputs.push(inp);
     }
   }
 
-  const playerReads = result.hudVisible
-    ? onnx.isLoaded
-      ? await playerReader.readWithOptionalOnnx(playerInputs, profile.playerThresholds, onnx)
-      : playerReader.readSync(playerInputs, profile.playerThresholds)
-    : [];
+  const playerReads =
+    result.hudVisible && !forceHidden
+      ? onnx.isLoaded
+        ? await playerReader.readWithOptionalOnnx(playerInputs, profile.playerThresholds, onnx)
+        : playerReader.readSync(playerInputs, profile.playerThresholds)
+      : [];
 
-  const playerState = playerValidator.update(playerReads, tMs, result.hudVisible, {
+  const playerState = playerValidator.update(playerReads, tMs, result.hudVisible && !forceHidden, {
     blue: result.validated.blueKills.value,
     red: result.validated.redKills.value,
   });
@@ -163,8 +202,10 @@ async function processSourceFrame(
     medianMs: stats.medianMs,
     p99Ms: stats.p99Ms,
     droppedFrames,
-    hudVisible: result.hudVisible,
+    hudVisible: result.hudVisible && !forceHidden,
     anchorSimilarity: result.anchorSimilarity,
+    anchorLockState: anchorLock.lockState,
+    anchorTransform: anchorLock.currentTransform,
     onnxLoaded: onnx.isLoaded,
     reads: result.reads,
     validated: result.validated,
@@ -252,6 +293,7 @@ self.onmessage = async (ev: MessageEvent<WorkerInboundMessage>) => {
       pipeline = new HudPipeline(profile);
       playerReader = new PlayerFieldReader(profile.templates);
       playerValidator = new PlayerValidator(profile.validation);
+      anchorLock.reset(Boolean(profile.anchorRef));
       if (typeof msg.previews === 'boolean') previewsEnabled = msg.previews;
       stats.reset();
       droppedFrames = 0;
@@ -262,6 +304,7 @@ self.onmessage = async (ev: MessageEvent<WorkerInboundMessage>) => {
       pipeline.setProfile(profile);
       playerReader.setTemplates(profile.templates);
       playerValidator.updateConfig(profile.validation);
+      anchorLock.reset(Boolean(profile.anchorRef));
       break;
     }
     case 'setPreviews': {
@@ -285,6 +328,7 @@ self.onmessage = async (ev: MessageEvent<WorkerInboundMessage>) => {
       pipeline.reset();
       playerReader.reset();
       playerValidator.reset();
+      anchorLock.reset(Boolean(profile.anchorRef));
       stats.reset();
       droppedFrames = 0;
       break;
@@ -296,6 +340,7 @@ self.onmessage = async (ev: MessageEvent<WorkerInboundMessage>) => {
     case 'stream': {
       activeStreamToken += 1;
       const token = activeStreamToken;
+      anchorLock.reset(Boolean(profile.anchorRef));
       stats.reset();
       droppedFrames = 0;
       void consumeVideoFrameStream(msg.readable, token);

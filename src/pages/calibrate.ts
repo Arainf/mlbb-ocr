@@ -2,9 +2,13 @@ import { compareAnchor, createAnchorReference } from '../shared/anchor.ts';
 import {
   cropRectToPixels,
   createDefaultProfile,
-  loadProfileFromStorage,
+  deleteProfileFromStore,
+  detectAspectLabel,
+  groupProfilesByAspect,
+  loadProfileStore,
   normalizeProfile,
-  saveProfileToStorage,
+  saveProfileStore,
+  upsertProfileInStore,
 } from '../shared/profile.ts';
 import {
   FIELD_NAMES,
@@ -50,14 +54,17 @@ app.innerHTML = `
         <span id="video-time" class="muted">No frame loaded</span>
       </div>
       <div class="row">
-        <input id="profile-name" type="text" placeholder="Profile name" style="width:150px;" />
+        <select id="profile-select" title="Saved profiles grouped by aspect ratio"></select>
+        <input id="profile-name" type="text" placeholder="Profile name" style="width:130px;" />
+        <input id="profile-aspect" type="text" placeholder="16:9" style="width:68px;" title="Aspect ratio (e.g. 16:9, 19.5:9)" />
+        <button id="btn-new-profile">+ New</button>
         <button id="btn-save" class="primary">Save Profile</button>
         <button id="btn-export">Export JSON</button>
         <label class="btn" style="display:inline-flex; align-items:center;">
           Import JSON
           <input id="input-import" type="file" accept=".json" style="display:none;" />
         </label>
-        <button id="btn-reset-default" class="danger">Reset</button>
+        <button id="btn-reset-default" class="danger">Delete / Reset</button>
       </div>
     </div>
     <p id="cal-status" class="muted" style="margin:8px 0 0 0;"></p>
@@ -131,7 +138,11 @@ app.innerHTML = `
   </section>
 `;
 
-let profile: Profile = loadProfileFromStorage();
+let profileStore = loadProfileStore();
+let profile: Profile =
+  profileStore.profiles.find((p) => p.name === profileStore.activeProfileName) ??
+  profileStore.profiles[0] ??
+  createDefaultProfile();
 let activeRegion: RegionName = 'timer';
 let activeField: FieldName = 'timer';
 let selectedGlyphIdx: number | null = null;
@@ -146,7 +157,9 @@ const frameCanvas = document.getElementById('frame-canvas') as HTMLCanvasElement
 const frameCtx = frameCanvas.getContext('2d')!;
 const calStatus = document.getElementById('cal-status')!;
 const videoTimeEl = document.getElementById('video-time')!;
+const profileSelect = document.getElementById('profile-select') as HTMLSelectElement;
 const profileNameInput = document.getElementById('profile-name') as HTMLInputElement;
+const profileAspectInput = document.getElementById('profile-aspect') as HTMLInputElement;
 const anchorSimInput = document.getElementById('anchor-sim') as HTMLInputElement;
 const anchorBadge = document.getElementById('anchor-badge')!;
 
@@ -183,8 +196,27 @@ function hexToRgb(hex: string): { r: number; g: number; b: number } {
   };
 }
 
+function renderProfileSelect(): void {
+  profileSelect.innerHTML = '';
+  const grouped = groupProfilesByAspect(profileStore.profiles);
+  for (const [aspect, list] of grouped.entries()) {
+    const group = document.createElement('optgroup');
+    group.label = `Aspect ${aspect}`;
+    for (const p of list) {
+      const opt = document.createElement('option');
+      opt.value = p.name;
+      opt.textContent = `${p.name} (${p.templates.length} tmpl)`;
+      if (p.name === profile.name) opt.selected = true;
+      group.appendChild(opt);
+    }
+    profileSelect.appendChild(group);
+  }
+}
+
 function syncProfileToUi(): void {
+  renderProfileSelect();
   profileNameInput.value = profile.name;
+  profileAspectInput.value = profile.aspect;
   anchorSimInput.value = String(profile.anchorRef?.minSimilarity ?? 0.85);
   goldEarnedInput.checked = profile.validation.goldIsEarned;
   syncThresholdControls();
@@ -192,6 +224,32 @@ function syncProfileToUi(): void {
   renderFrameOverlay();
   refreshFieldInspection();
 }
+
+profileSelect.addEventListener('change', () => {
+  const chosen = profileStore.profiles.find((p) => p.name === profileSelect.value);
+  if (!chosen) return;
+  profile = normalizeProfile(chosen);
+  profileStore.activeProfileName = profile.name;
+  saveProfileStore(profileStore);
+  syncProfileToUi();
+  calStatus.textContent = `Switched to profile "${profile.name}" (${profile.aspect}, test set: ${profile.testSetDir ?? 'default'}).`;
+});
+
+document.getElementById('btn-new-profile')!.addEventListener('click', () => {
+  const aspect = hasFrame
+    ? detectAspectLabel(sourceCanvas.width, sourceCanvas.height)
+    : '16:9';
+  const name = `setup-${aspect.replace(/[^0-9.]/g, 'x')}-${profileStore.profiles.length + 1}`;
+  const created = createDefaultProfile();
+  created.name = name;
+  created.aspect = aspect;
+  created.testSetDir = `labels/test/${name}`;
+  profile = created;
+  profileStore = upsertProfileInStore(profileStore, profile);
+  saveProfileStore(profileStore);
+  syncProfileToUi();
+  calStatus.textContent = `Created new profile "${name}" (${aspect}).`;
+});
 
 goldEarnedInput.addEventListener('change', () => {
   profile.validation.goldIsEarned = goldEarnedInput.checked;
@@ -542,15 +600,20 @@ btnNextFrame.addEventListener('click', () => {
   loadedVideo.currentTime = Math.min(loadedVideo.duration || 0, loadedVideo.currentTime + 0.5);
 });
 
-// Save / Export / Import / Reset
+// Save / Export / Import / Delete
 document.getElementById('btn-save')!.addEventListener('click', () => {
   profile.name = profileNameInput.value.trim() || '1080p-default';
-  saveProfileToStorage(profile);
-  calStatus.textContent = `Saved profile "${profile.name}" to localStorage (${profile.templates.length} templates).`;
+  profile.aspect = profileAspectInput.value.trim() || '16:9';
+  profile.testSetDir = `labels/test/${profile.name}`;
+  profileStore = upsertProfileInStore(profileStore, profile);
+  saveProfileStore(profileStore);
+  renderProfileSelect();
+  calStatus.textContent = `Saved profile "${profile.name}" (${profile.aspect}, ${profile.templates.length} templates).`;
 });
 
 document.getElementById('btn-export')!.addEventListener('click', () => {
   profile.name = profileNameInput.value.trim() || '1080p-default';
+  profile.aspect = profileAspectInput.value.trim() || '16:9';
   const blob = new Blob([JSON.stringify(profile, null, 2)], { type: 'application/json' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -566,19 +629,23 @@ document.getElementById('btn-export')!.addEventListener('click', () => {
   try {
     const parsed = JSON.parse(await file.text()) as Partial<Profile>;
     profile = normalizeProfile(parsed);
-    saveProfileToStorage(profile);
+    profileStore = upsertProfileInStore(profileStore, profile);
+    saveProfileStore(profileStore);
     syncProfileToUi();
-    calStatus.textContent = `Imported profile "${profile.name}" (${profile.templates.length} templates).`;
+    calStatus.textContent = `Imported profile "${profile.name}" (${profile.aspect}, ${profile.templates.length} templates).`;
   } catch (err) {
     calStatus.textContent = `Import failed: ${err instanceof Error ? err.message : String(err)}`;
   }
 });
 
 document.getElementById('btn-reset-default')!.addEventListener('click', () => {
-  profile = createDefaultProfile();
-  saveProfileToStorage(profile);
+  profileStore = deleteProfileFromStore(profileStore, profile.name);
+  saveProfileStore(profileStore);
+  profile =
+    profileStore.profiles.find((p) => p.name === profileStore.activeProfileName) ??
+    profileStore.profiles[0];
   syncProfileToUi();
-  calStatus.textContent = 'Reset to default 1080p profile.';
+  calStatus.textContent = `Active profile is now "${profile.name}".`;
 });
 
 syncProfileToUi();

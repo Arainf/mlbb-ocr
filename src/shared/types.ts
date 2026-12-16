@@ -145,6 +145,17 @@ export interface ValidationConfig {
   maxLords: number;
 }
 
+export interface AnchorTransform {
+  scale: number;
+  /** Fractional offset X relative to frame width. */
+  offsetX: number;
+  /** Fractional offset Y relative to frame height. */
+  offsetY: number;
+  similarity: number;
+}
+
+export type AnchorLockState = 'disabled' | 'searching' | 'locked' | 'recalibrating';
+
 export interface Profile {
   name: string;
   aspect: string;
@@ -159,7 +170,16 @@ export interface Profile {
     level: ColorThreshold;
   };
   templates: GlyphTemplate[];
+  /** Optional model filename associated with this profile (e.g. glyphs-1080p.onnx). */
+  modelName?: string;
+  /** Separate test set folder for this profile (e.g. labels/test/1080p-default). */
+  testSetDir?: string;
   validation: ValidationConfig;
+}
+
+export interface ProfileStore {
+  activeProfileName: string;
+  profiles: Profile[];
 }
 
 export interface FieldReadResult {
@@ -245,6 +265,8 @@ export interface FrameTelemetry {
   droppedFrames: number;
   hudVisible: boolean;
   anchorSimilarity: number;
+  anchorLockState: AnchorLockState;
+  anchorTransform: AnchorTransform;
   onnxLoaded: boolean;
   reads: Record<FieldName, FieldReadResult>;
   validated: Record<FieldName, ValidatedFieldState>;

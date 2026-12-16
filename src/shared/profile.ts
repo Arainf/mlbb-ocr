@@ -114,6 +114,11 @@ export function normalizeProfile(raw: Partial<Profile> | null | undefined): Prof
       level: { ...def.playerThresholds.level, ...(raw.playerThresholds?.level ?? {}) },
     },
     templates: Array.isArray(raw.templates) ? raw.templates : [],
+    modelName: typeof raw.modelName === 'string' && raw.modelName.trim() ? raw.modelName : undefined,
+    testSetDir:
+      typeof raw.testSetDir === 'string' && raw.testSetDir.trim()
+        ? raw.testSetDir
+        : `labels/test/${typeof raw.name === 'string' && raw.name.trim() ? raw.name : def.name}`,
     validation: { ...def.validation, ...(raw.validation ?? {}) },
   };
 }
@@ -140,9 +145,126 @@ function clamp01(v: number): number {
   return Math.max(0, Math.min(1, v));
 }
 
+export const PROFILE_STORE_KEY = 'mlbb-hud-reader:profiles:v2';
+
+export function detectAspectLabel(width: number, height: number): string {
+  if (!width || !height) return '16:9';
+  const ratio = width / height;
+  const known: Array<[string, number]> = [
+    ['16:9', 16 / 9],
+    ['16:10', 16 / 10],
+    ['19.5:9', 19.5 / 9],
+    ['20:9', 20 / 9],
+    ['21:9', 21 / 9],
+    ['4:3', 4 / 3],
+  ];
+  for (const [label, target] of known) {
+    if (Math.abs(ratio - target) < 0.04) return label;
+  }
+  return `${ratio.toFixed(2)}:1`;
+}
+
+export function groupProfilesByAspect(profiles: readonly Profile[]): Map<string, Profile[]> {
+  const map = new Map<string, Profile[]>();
+  for (const p of profiles) {
+    const aspect = p.aspect || '16:9';
+    const list = map.get(aspect) ?? [];
+    list.push(p);
+    map.set(aspect, list);
+  }
+  return map;
+}
+
+export function selectProfileForAspect(
+  profiles: readonly Profile[],
+  width: number,
+  height: number,
+  fallbackName?: string,
+): Profile {
+  const aspect = detectAspectLabel(width, height);
+  const matching = profiles.find((p) => p.aspect === aspect);
+  if (matching) return matching;
+  if (fallbackName) {
+    const byName = profiles.find((p) => p.name === fallbackName);
+    if (byName) return byName;
+  }
+  return profiles[0] ?? createDefaultProfile();
+}
+
+export function loadProfileStore(): { activeProfileName: string; profiles: Profile[] } {
+  if (typeof localStorage === 'undefined') {
+    const def = createDefaultProfile();
+    return { activeProfileName: def.name, profiles: [def] };
+  }
+  try {
+    const raw = localStorage.getItem(PROFILE_STORE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as { activeProfileName?: string; profiles?: Partial<Profile>[] };
+      const profiles = Array.isArray(parsed.profiles) && parsed.profiles.length > 0
+        ? parsed.profiles.map((p) => normalizeProfile(p))
+        : [createDefaultProfile()];
+      const activeProfileName =
+        parsed.activeProfileName && profiles.some((p) => p.name === parsed.activeProfileName)
+          ? parsed.activeProfileName
+          : profiles[0].name;
+      return { activeProfileName, profiles };
+    }
+  } catch {
+    // Fallback to v1 single profile
+  }
+  const single = loadProfileFromStorage();
+  return { activeProfileName: single.name, profiles: [single] };
+}
+
+export function saveProfileStore(store: { activeProfileName: string; profiles: Profile[] }): void {
+  if (typeof localStorage === 'undefined') return;
+  localStorage.setItem(PROFILE_STORE_KEY, JSON.stringify(store));
+  const active =
+    store.profiles.find((p) => p.name === store.activeProfileName) ?? store.profiles[0];
+  if (active) {
+    localStorage.setItem(PROFILE_STORAGE_KEY, JSON.stringify(active));
+  }
+}
+
+export function upsertProfileInStore(
+  store: { activeProfileName: string; profiles: Profile[] },
+  profile: Profile,
+): { activeProfileName: string; profiles: Profile[] } {
+  const normalized = normalizeProfile(profile);
+  const idx = store.profiles.findIndex((p) => p.name === normalized.name);
+  const next = [...store.profiles];
+  if (idx >= 0) {
+    next[idx] = normalized;
+  } else {
+    next.push(normalized);
+  }
+  return { activeProfileName: normalized.name, profiles: next };
+}
+
+export function deleteProfileFromStore(
+  store: { activeProfileName: string; profiles: Profile[] },
+  name: string,
+): { activeProfileName: string; profiles: Profile[] } {
+  const remaining = store.profiles.filter((p) => p.name !== name);
+  const profiles = remaining.length > 0 ? remaining : [createDefaultProfile()];
+  const activeProfileName = profiles.some((p) => p.name === store.activeProfileName)
+    ? store.activeProfileName
+    : profiles[0].name;
+  return { activeProfileName, profiles };
+}
+
 export function loadProfileFromStorage(): Profile {
   if (typeof localStorage === 'undefined') return createDefaultProfile();
   try {
+    const v2 = localStorage.getItem(PROFILE_STORE_KEY);
+    if (v2) {
+      const parsed = JSON.parse(v2) as { activeProfileName?: string; profiles?: Partial<Profile>[] };
+      if (Array.isArray(parsed.profiles) && parsed.profiles.length > 0) {
+        const match =
+          parsed.profiles.find((p) => p.name === parsed.activeProfileName) ?? parsed.profiles[0];
+        return normalizeProfile(match);
+      }
+    }
     const raw = localStorage.getItem(PROFILE_STORAGE_KEY);
     if (!raw) return createDefaultProfile();
     return normalizeProfile(JSON.parse(raw) as Partial<Profile>);
@@ -153,7 +275,8 @@ export function loadProfileFromStorage(): Profile {
 
 export function saveProfileToStorage(profile: Profile): void {
   if (typeof localStorage === 'undefined') return;
-  localStorage.setItem(PROFILE_STORAGE_KEY, JSON.stringify(profile));
+  const store = loadProfileStore();
+  saveProfileStore(upsertProfileInStore(store, profile));
 }
 
 export function cropRectToPixels(rect: CropRect, frameWidth: number, frameHeight: number): PixelRect {

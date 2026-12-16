@@ -39,6 +39,7 @@ app.innerHTML = `
       <div class="row">
         <span id="capture-mode" class="badge">Idle</span>
         <span id="onnx-badge" class="badge">Templates</span>
+        <span id="lock-badge" class="pill held">Lock: —</span>
         <span id="ws-status" class="pill held">WS: Disconnected</span>
         <span id="hud-status" class="pill held">HUD: —</span>
       </div>
@@ -289,6 +290,20 @@ function renderTelemetry(t: FrameTelemetry): void {
 
   hudStatusEl.textContent = t.hudVisible ? 'HUD: Visible' : 'HUD: Hidden';
   hudStatusEl.className = t.hudVisible ? 'pill ok' : 'pill hidden';
+
+  const lockEl = document.getElementById('lock-badge');
+  if (lockEl) {
+    if (t.anchorLockState === 'locked') {
+      lockEl.textContent = `Locked (${t.anchorTransform.scale.toFixed(2)}×)`;
+      lockEl.className = 'pill ok';
+    } else if (t.anchorLockState === 'disabled') {
+      lockEl.textContent = 'Lock: No Ref';
+      lockEl.className = 'pill held';
+    } else {
+      lockEl.textContent = `Lock: ${t.anchorLockState}`;
+      lockEl.className = 'pill err';
+    }
+  }
 
   if (t.previews) {
     for (const region of REGION_NAMES) {

@@ -28,6 +28,11 @@ Run CLI harness on a recorded match (requires `ffmpeg` on PATH):
 npm run harness -- <video.webm> <labels.jsonl> --profile <profile.json>
 ```
 
+Export 24×24 glyph crops for Google Colab training (Phase 7):
+```bash
+npm run export-glyphs -- <video.webm> <matchId> --profile <profile.json>
+```
+
 ## Build Phases
 
 - **Phase 0: Project brief and skeleton** — `PROJECT_BRIEF.md`, Vite + TypeScript multi-page app (`/capture`, `/calibrate`, `/overlay`, `/harness`), `/server/ws.ts`, Vitest.
@@ -36,6 +41,6 @@ npm run harness -- <video.webm> <labels.jsonl> --profile <profile.json>
 - **Phase 3: Template reader** — Colour thresholding, connected components (kills) + fixed 5-cell split (timer `MM:SS`), `16x24` binary normalisation, normalised pixel agreement matching (`0-9`, `:`), confidence margin, hash-based unchanged skip, `/calibrate` Template tool.
 - **Phase 4: Validation and OBS overlay** — Monotonic timer & kills validation rules, 2-frame consensus / high-confidence fast path, `held` / `stale` (>5 s) lifecycle, HUD-hidden pause, `ws://localhost:8787` relay server, transparent `/overlay` with auto-reconnect.
 - **Phase 5: Labels and test harness** — 0.5 s stepping labelling tool with keyboard workflow and timer/kills auto-label (`labels/<matchId>.jsonl`), full-speed browser harness + CLI harness (`npm run harness`), train/test split by match (`labels/test/`).
-- **Phase 6: Gold, turrets and lords** *(planned)* — Team gold, turrets, and lords with per-field read rates and rules.
-- **Phase 7: Player KDA and level** *(planned)* — 10-player KDA and level, cross-checks, glyph export, optional `onnxruntime-web` WASM model.
-- **Phase 8: Other resolutions and devices** *(planned)* — Multi-aspect profiles, multi-scale anchor lock, periodic drift recheck.
+- **Phase 6: Gold, turrets and lords** — Team gold (`k`/`.`), turrets, and lords with per-field read-rate scheduling (kills 10/s, gold & timer 4/s, turrets & lords 1/s), upper bounds, and configurable `goldIsEarned` monotonicity.
+- **Phase 7: Player KDA and level** — 10-player KDA (2 players/frame round-robin, strict `/` split) and level (1/s, 1–15), team cross-checks, Colab glyph dataset exporter (`npm run export-glyphs`), and batched `onnxruntime-web` WASM `glyphs.onnx` support.
+- **Phase 8: Other resolutions and devices** — Multi-profile store grouped by aspect ratio (per-profile templates, model metadata, and `labels/test/<profile>` test set), session-start multi-scale anchor lock, and periodic drift recheck with automatic recalibration.
