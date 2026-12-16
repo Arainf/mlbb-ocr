@@ -1,5 +1,10 @@
-import { formatSecondsAsTimer } from '../shared/profile.ts';
-import type { FieldName, FieldStatus, WsFieldMessage } from '../shared/types.ts';
+import { formatFieldValue } from '../shared/profile.ts';
+import {
+  FIELD_NAMES,
+  type FieldName,
+  type FieldStatus,
+  type WsFieldMessage,
+} from '../shared/types.ts';
 
 const params = new URLSearchParams(window.location.search);
 const WS_URL = params.get('ws') || 'ws://localhost:8787';
@@ -7,49 +12,55 @@ const WS_URL = params.get('ws') || 'ws://localhost:8787';
 const root = document.getElementById('overlay-root')!;
 root.innerHTML = `
   <div id="scoreboard" class="scoreboard hidden">
+    <div class="team-meta">
+      <span id="blueLords" class="meta-chip lord field-hidden">L 0</span>
+      <span id="blueTurrets" class="meta-chip turret field-hidden">T 0</span>
+      <span id="blueGold" class="meta-chip gold field-hidden">0</span>
+    </div>
     <div id="blueKills" class="team-kills blue field-hidden">0</div>
     <div id="timer" class="timer field-hidden">00:00</div>
     <div id="redKills" class="team-kills red field-hidden">0</div>
+    <div class="team-meta">
+      <span id="redGold" class="meta-chip gold field-hidden">0</span>
+      <span id="redTurrets" class="meta-chip turret field-hidden">T 0</span>
+      <span id="redLords" class="meta-chip lord field-hidden">L 0</span>
+    </div>
   </div>
 `;
 
 const scoreboardEl = document.getElementById('scoreboard')!;
-const fieldEls: Record<FieldName, HTMLElement> = {
-  blueKills: document.getElementById('blueKills')!,
-  timer: document.getElementById('timer')!,
-  redKills: document.getElementById('redKills')!,
-};
+const fieldEls = {} as Record<FieldName, HTMLElement>;
+const state = {} as Record<FieldName, { value: number | null; status: FieldStatus }>;
 
-interface OverlayFieldState {
-  value: number | null;
-  status: FieldStatus;
+for (const field of FIELD_NAMES) {
+  fieldEls[field] = document.getElementById(field)!;
+  state[field] = { value: null, status: 'hidden' };
 }
 
-const state: Record<FieldName, OverlayFieldState> = {
-  timer: { value: null, status: 'hidden' },
-  blueKills: { value: null, status: 'hidden' },
-  redKills: { value: null, status: 'hidden' },
-};
+function formatOverlayLabel(field: FieldName, value: number): string {
+  if (field === 'blueTurrets' || field === 'redTurrets') return `T ${value}`;
+  if (field === 'blueLords' || field === 'redLords') return `L ${value}`;
+  return formatFieldValue(field, value);
+}
 
 function render(): void {
   let anyVisible = false;
 
-  (['blueKills', 'timer', 'redKills'] as FieldName[]).forEach((field) => {
+  for (const field of FIELD_NAMES) {
     const st = state[field];
     const el = fieldEls[field];
     const isVisible = st.value !== null && (st.status === 'ok' || st.status === 'held');
 
-    if (isVisible) {
+    if (isVisible && st.value !== null) {
       anyVisible = true;
-      el.textContent = field === 'timer' ? formatSecondsAsTimer(st.value) : String(st.value);
+      el.textContent = formatOverlayLabel(field, st.value);
       el.classList.remove('field-hidden');
       el.classList.toggle('field-held', st.status === 'held');
     } else {
-      // Hide stale or hidden fields
       el.classList.add('field-hidden');
       el.classList.remove('field-held');
     }
-  });
+  }
 
   scoreboardEl.classList.toggle('hidden', !anyVisible);
 }

@@ -1,4 +1,12 @@
-import type { CropRect, FieldName, PixelRect, Profile, ValidationConfig } from './types.ts';
+import {
+  FIELD_NAMES,
+  type ColorThreshold,
+  type CropRect,
+  type FieldName,
+  type PixelRect,
+  type Profile,
+  type ValidationConfig,
+} from './types.ts';
 
 export const PROFILE_STORAGE_KEY = 'mlbb-hud-reader:profile:v1';
 
@@ -8,6 +16,9 @@ export const DEFAULT_VALIDATION_CONFIG: ValidationConfig = {
   staleAfterMs: 5000,
   maxTimerStepSec: 2,
   maxKillJump: 5,
+  goldIsEarned: true,
+  maxTurrets: 9,
+  maxLords: 10,
 };
 
 /**
@@ -22,6 +33,12 @@ export function createDefaultProfile(): Profile {
       timer: { x: 0.478, y: 0.036, w: 0.044, h: 0.028 },
       blueKills: { x: 0.443, y: 0.006, w: 0.032, h: 0.036 },
       redKills: { x: 0.525, y: 0.006, w: 0.032, h: 0.036 },
+      blueGold: { x: 0.378, y: 0.008, w: 0.048, h: 0.028 },
+      redGold: { x: 0.574, y: 0.008, w: 0.048, h: 0.028 },
+      blueTurrets: { x: 0.344, y: 0.008, w: 0.024, h: 0.028 },
+      redTurrets: { x: 0.632, y: 0.008, w: 0.024, h: 0.028 },
+      blueLords: { x: 0.312, y: 0.008, w: 0.024, h: 0.028 },
+      redLords: { x: 0.664, y: 0.008, w: 0.024, h: 0.028 },
     },
     anchor: { x: 0.475, y: 0.004, w: 0.05, h: 0.03 },
     anchorRef: null,
@@ -29,6 +46,12 @@ export function createDefaultProfile(): Profile {
       timer: { r: 245, g: 245, b: 245, maxDist: 105, minLuma: 150 },
       blueKills: { r: 120, g: 205, b: 255, maxDist: 140, minLuma: 120 },
       redKills: { r: 255, g: 120, b: 120, maxDist: 140, minLuma: 120 },
+      blueGold: { r: 248, g: 215, b: 120, maxDist: 130, minLuma: 130 },
+      redGold: { r: 248, g: 215, b: 120, maxDist: 130, minLuma: 130 },
+      blueTurrets: { r: 240, g: 240, b: 240, maxDist: 115, minLuma: 140 },
+      redTurrets: { r: 240, g: 240, b: 240, maxDist: 115, minLuma: 140 },
+      blueLords: { r: 240, g: 240, b: 240, maxDist: 115, minLuma: 140 },
+      redLords: { r: 240, g: 240, b: 240, maxDist: 115, minLuma: 140 },
     },
     templates: [],
     validation: { ...DEFAULT_VALIDATION_CONFIG },
@@ -38,21 +61,21 @@ export function createDefaultProfile(): Profile {
 export function normalizeProfile(raw: Partial<Profile> | null | undefined): Profile {
   const def = createDefaultProfile();
   if (!raw || typeof raw !== 'object') return def;
+
+  const fields = {} as Record<FieldName, CropRect>;
+  const thresholds = {} as Record<FieldName, ColorThreshold>;
+  for (const field of FIELD_NAMES) {
+    fields[field] = sanitizeRect(raw.fields?.[field], def.fields[field]);
+    thresholds[field] = { ...def.thresholds[field], ...(raw.thresholds?.[field] ?? {}) };
+  }
+
   return {
     name: typeof raw.name === 'string' && raw.name.trim() ? raw.name : def.name,
     aspect: typeof raw.aspect === 'string' && raw.aspect.trim() ? raw.aspect : def.aspect,
-    fields: {
-      timer: sanitizeRect(raw.fields?.timer, def.fields.timer),
-      blueKills: sanitizeRect(raw.fields?.blueKills, def.fields.blueKills),
-      redKills: sanitizeRect(raw.fields?.redKills, def.fields.redKills),
-    },
+    fields,
     anchor: sanitizeRect(raw.anchor, def.anchor),
     anchorRef: raw.anchorRef ?? null,
-    thresholds: {
-      timer: { ...def.thresholds.timer, ...(raw.thresholds?.timer ?? {}) },
-      blueKills: { ...def.thresholds.blueKills, ...(raw.thresholds?.blueKills ?? {}) },
-      redKills: { ...def.thresholds.redKills, ...(raw.thresholds?.redKills ?? {}) },
-    },
+    thresholds,
     templates: Array.isArray(raw.templates) ? raw.templates : [],
     validation: { ...def.validation, ...(raw.validation ?? {}) },
   };
@@ -120,8 +143,38 @@ export function parseTimerString(raw: string): number | null {
   return mins * 60 + secs;
 }
 
+/**
+ * Parse team gold string into integer gold.
+ * Supports formats like "12.4k" -> 12400, "12k" -> 12000, "850" -> 850, "12400" -> 12400.
+ */
+export function parseGoldString(raw: string): number | null {
+  const s = raw.trim().toLowerCase();
+  if (!s) return null;
+  const kMatch = /^(\d{1,3})(?:\.(\d{1,2}))?k$/.exec(s);
+  if (kMatch) {
+    const whole = Number(kMatch[1]);
+    const fracStr = kMatch[2] ?? '';
+    const frac = fracStr ? Number(fracStr) / Math.pow(10, fracStr.length) : 0;
+    return Math.round((whole + frac) * 1000);
+  }
+  const intMatch = /^(\d{1,6})$/.exec(s);
+  if (intMatch) {
+    return Number(intMatch[1]);
+  }
+  return null;
+}
+
+export function formatGoldValue(gold: number | null): string {
+  if (gold === null || !Number.isFinite(gold) || gold < 0) return '—';
+  if (gold >= 1000) {
+    return `${(gold / 1000).toFixed(1)}k`;
+  }
+  return String(Math.round(gold));
+}
+
 export function formatFieldValue(field: FieldName, value: number | null): string {
   if (value === null) return '—';
   if (field === 'timer') return formatSecondsAsTimer(value);
+  if (field === 'blueGold' || field === 'redGold') return formatGoldValue(value);
   return String(value);
 }

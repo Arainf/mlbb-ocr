@@ -20,27 +20,53 @@
         display: flex;
         align-items: flex-start;
         justify-content: center;
-        padding-top: 16px;
+        padding-top: 14px;
         box-sizing: border-box;
       }
       .scoreboard {
         display: flex;
         align-items: center;
-        gap: 16px;
-        background: rgba(10, 14, 24, 0.82);
+        gap: 14px;
+        background: rgba(10, 14, 24, 0.84);
         border: 1px solid rgba(255, 255, 255, 0.14);
         border-radius: 10px;
-        padding: 10px 24px;
+        padding: 8px 20px;
         box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
         transition: opacity 0.2s ease;
       }
       .scoreboard.hidden {
         opacity: 0;
       }
+      .team-meta {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        font-size: 14px;
+        font-weight: 600;
+        font-variant-numeric: tabular-nums;
+      }
+      .meta-chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        padding: 2px 7px;
+        border-radius: 6px;
+        background: rgba(255, 255, 255, 0.06);
+        transition: opacity 0.15s ease;
+      }
+      .meta-chip.gold {
+        color: #fbbf24;
+      }
+      .meta-chip.turret {
+        color: #cbd5e1;
+      }
+      .meta-chip.lord {
+        color: #c084fc;
+      }
       .team-kills {
-        min-width: 56px;
+        min-width: 48px;
         text-align: center;
-        font-size: 36px;
+        font-size: 34px;
         font-weight: 800;
         font-variant-numeric: tabular-nums;
         letter-spacing: -0.02em;
@@ -53,9 +79,9 @@
         color: #ff5c6c;
       }
       .timer {
-        min-width: 96px;
+        min-width: 90px;
         text-align: center;
-        font-size: 28px;
+        font-size: 26px;
         font-weight: 700;
         font-variant-numeric: tabular-nums;
         color: #f4f6fb;
@@ -65,10 +91,10 @@
         transition: opacity 0.15s ease;
       }
       .field-hidden {
-        opacity: 0;
+        display: none;
       }
       .field-held {
-        opacity: 0.72;
+        opacity: 0.7;
       }
     </style>
   </head>

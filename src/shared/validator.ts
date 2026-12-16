@@ -18,6 +18,8 @@ interface InternalFieldState {
   pendingCount: number;
   lastEmittedValue: number | null | undefined;
   lastEmittedStatus: FieldStatus | undefined;
+  lastConfidence: number;
+  lastRaw: string;
 }
 
 export class HudValidator {
@@ -27,11 +29,7 @@ export class HudValidator {
 
   constructor(config: Partial<ValidationConfig> = {}) {
     this.config = { ...DEFAULT_VALIDATION_CONFIG, ...config };
-    this.states = {
-      timer: createInitialFieldState(),
-      blueKills: createInitialFieldState(),
-      redKills: createInitialFieldState(),
-    };
+    this.states = createInitialStates();
   }
 
   updateConfig(config: Partial<ValidationConfig>): void {
@@ -40,19 +38,19 @@ export class HudValidator {
 
   reset(): void {
     this.pausedAt = null;
-    for (const field of FIELD_NAMES) {
-      this.states[field] = createInitialFieldState();
-    }
+    this.states = createInitialStates();
   }
 
   /**
    * Process one frame's raw reads (or pause all fields when hudVisible is false).
-   * Returns current validated states and only the WS updates whose value or status changed.
+   * If `scheduledFields` is provided, fields not in the set keep their last state
+   * without being treated as refused reads.
    */
   update(
     reads: Partial<Record<FieldName, FieldReadResult>>,
     t: number,
     hudVisible: boolean,
+    scheduledFields?: ReadonlySet<FieldName>,
   ): {
     validated: Record<FieldName, ValidatedFieldState>;
     wsUpdates: WsFieldMessage[];
@@ -83,8 +81,7 @@ export class HudValidator {
       return { validated, wsUpdates };
     }
 
-    // If resuming from HUD hidden, shift held/ok timestamps by the pause duration
-    // so fields are not falsely marked stale after a loading/shop/death screen.
+    // Shift timestamps when resuming from HUD hidden so fields don't falsely turn stale
     if (this.pausedAt !== null) {
       const pausedDelta = Math.max(0, t - this.pausedAt);
       for (const field of FIELD_NAMES) {
@@ -96,17 +93,23 @@ export class HudValidator {
     }
 
     for (const field of FIELD_NAMES) {
-      const read = reads[field];
       const st = this.states[field];
-      this.applyFieldRead(field, st, read, t);
+      const isScheduled = !scheduledFields || scheduledFields.has(field);
+
+      if (isScheduled) {
+        const read = reads[field];
+        this.applyFieldRead(field, st, read, t);
+        st.lastConfidence = read?.confidence ?? 0;
+        st.lastRaw = read?.raw ?? '';
+      }
 
       validated[field] = {
         field,
         value: st.value,
         status: st.status,
         t,
-        confidence: read?.confidence ?? 0,
-        raw: read?.raw ?? '',
+        confidence: st.lastConfidence,
+        raw: st.lastRaw,
       };
       this.collectChange(field, st, t, wsUpdates);
     }
@@ -133,17 +136,53 @@ export class HudValidator {
       return;
     }
 
-    // Rule: never goes back (both timer and team kills)
-    if (st.value !== null && val < st.value) {
+    // Upper bounds for turrets and lords
+    if (
+      (field === 'blueTurrets' || field === 'redTurrets') &&
+      val > this.config.maxTurrets
+    ) {
+      this.markRefused(st, t);
+      return;
+    }
+    if (
+      (field === 'blueLords' || field === 'redLords') &&
+      val > this.config.maxLords
+    ) {
       this.markRefused(st, t);
       return;
     }
 
-    // Rule: team kills jump > maxKillJump (5) in one read is held
+    // Monotonic ("never goes back") rule:
+    // Always enforced for timer, kills, turrets, lords.
+    // For gold, only enforced if config.goldIsEarned is true.
+    const isGold = field === 'blueGold' || field === 'redGold';
+    const enforceMonotonic = !isGold || this.config.goldIsEarned;
+    if (enforceMonotonic && st.value !== null && val < st.value) {
+      this.markRefused(st, t);
+      return;
+    }
+
+    // Single-read jump guards
     if (
       (field === 'blueKills' || field === 'redKills') &&
       st.value !== null &&
       val - st.value > this.config.maxKillJump
+    ) {
+      this.markRefused(st, t);
+      return;
+    }
+    if (
+      (field === 'blueTurrets' || field === 'redTurrets') &&
+      st.value !== null &&
+      val - st.value > 3
+    ) {
+      this.markRefused(st, t);
+      return;
+    }
+    if (
+      (field === 'blueLords' || field === 'redLords') &&
+      st.value !== null &&
+      val - st.value > 2
     ) {
       this.markRefused(st, t);
       return;
@@ -165,13 +204,11 @@ export class HudValidator {
       st.value !== null &&
       val - st.value > this.config.maxTimerStepSec;
 
-    // Fast path: 1 read with high confidence that passes every rule (and doesn't need 2-read confirmation)
     if (!needsTwoReads && conf >= this.config.highConfidenceThreshold) {
       this.acceptValue(st, val, t);
       return;
     }
 
-    // Otherwise require 2 reads in a row that agree
     if (st.pendingValue === val) {
       st.pendingCount += 1;
     } else {
@@ -184,7 +221,6 @@ export class HudValidator {
       return;
     }
 
-    // Not yet confirmed: hold previous value
     this.markHeldOnly(st, t);
   }
 
@@ -244,5 +280,15 @@ function createInitialFieldState(): InternalFieldState {
     pendingCount: 0,
     lastEmittedValue: undefined,
     lastEmittedStatus: undefined,
+    lastConfidence: 0,
+    lastRaw: '',
   };
+}
+
+function createInitialStates(): Record<FieldName, InternalFieldState> {
+  const map = {} as Record<FieldName, InternalFieldState>;
+  for (const field of FIELD_NAMES) {
+    map[field] = createInitialFieldState();
+  }
+  return map;
 }

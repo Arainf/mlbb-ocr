@@ -3,6 +3,7 @@
 import { cropRectToPixels, createDefaultProfile, normalizeProfile } from '../shared/profile.ts';
 import { RollingFrameStats } from '../shared/stats.ts';
 import {
+  FIELD_NAMES,
   REGION_NAMES,
   type CropPreviewPayload,
   type FrameTelemetry,
@@ -78,29 +79,28 @@ function processSourceFrame(
   tMs: number,
 ): void {
   const start = performance.now();
+  const now = start;
+  const includePreviews = previewsEnabled && now - lastPreviewSentAt >= 66; // ~15 Hz preview updates
+  const scheduled = pipeline.getScheduledFields(tMs);
 
-  const rects: Record<RegionName, PixelRect> = {
-    anchor: cropRectToPixels(profile.anchor, width, height),
-    timer: cropRectToPixels(profile.fields.timer, width, height),
-    blueKills: cropRectToPixels(profile.fields.blueKills, width, height),
-    redKills: cropRectToPixels(profile.fields.redKills, width, height),
-  };
-
-  // Copy ONLY the HUD crop rectangles (never draw the full frame)
+  const anchorRect = cropRectToPixels(profile.anchor, width, height);
   const crops: FrameCrops = {
-    anchor: cropRegionFromSource(source, 'anchor', rects.anchor),
-    timer: cropRegionFromSource(source, 'timer', rects.timer),
-    blueKills: cropRegionFromSource(source, 'blueKills', rects.blueKills),
-    redKills: cropRegionFromSource(source, 'redKills', rects.redKills),
+    anchor: cropRegionFromSource(source, 'anchor', anchorRect),
   };
+
+  // Only crop fields scheduled for this frame (or all fields when sending throttled UI previews)
+  for (const field of FIELD_NAMES) {
+    if (scheduled.has(field) || includePreviews) {
+      const rect = cropRectToPixels(profile.fields[field], width, height);
+      crops[field] = cropRegionFromSource(source, field, rect);
+    }
+  }
 
   const result = pipeline.processCrops(crops, tMs);
 
   const elapsed = performance.now() - start;
-  const now = performance.now();
-  stats.record(elapsed, now);
+  stats.record(elapsed, performance.now());
 
-  const includePreviews = previewsEnabled && now - lastPreviewSentAt >= 66; // ~15 Hz preview updates
   let previews: Partial<Record<RegionName, CropPreviewPayload>> | undefined;
   const transferables: Transferable[] = [];
 
@@ -108,7 +108,8 @@ function processSourceFrame(
     lastPreviewSentAt = now;
     previews = {};
     for (const region of REGION_NAMES) {
-      const c = crops[region];
+      const c = region === 'anchor' ? crops.anchor : crops[region];
+      if (!c) continue;
       const copy = new Uint8ClampedArray(c.data);
       previews[region] = { width: c.width, height: c.height, rgba: copy };
       transferables.push(copy.buffer);
@@ -133,11 +134,6 @@ function processSourceFrame(
   self.postMessage({ type: 'telemetry', telemetry }, transferables);
 }
 
-/**
- * Consume a ReadableStream<VideoFrame> from MediaStreamTrackProcessor.
- * Uses a latest-frame slot so if processing falls behind, intermediate frames
- * are closed immediately and dropped without leaking GPU/video memory.
- */
 async function consumeVideoFrameStream(
   readable: ReadableStream<VideoFrame>,
   token: number,
@@ -179,7 +175,6 @@ async function consumeVideoFrameStream(
       }
 
       if (latestFrame !== null) {
-        // Drop superseded frame to stay real-time
         latestFrame.close();
         droppedFrames += 1;
       }

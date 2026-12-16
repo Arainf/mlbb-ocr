@@ -23,6 +23,8 @@ const FONT_5X7: Record<GlyphLabel, string[]> = {
   '8': ['01110', '10001', '10001', '01110', '10001', '10001', '01110'],
   '9': ['01110', '10001', '10001', '01111', '00001', '00010', '01100'],
   ':': ['00000', '00100', '00100', '00000', '00100', '00100', '00000'],
+  'k': ['10000', '10001', '10010', '11100', '10010', '10001', '10001'],
+  '.': ['00000', '00000', '00000', '00000', '00000', '01100', '01100'],
 };
 
 function buildTemplates(): GlyphTemplate[] {
@@ -164,5 +166,26 @@ describe('TemplateFieldReader', () => {
     const res = reader.readField('timer', blank, WHITE_THRESH);
     expect(res.value).toBeNull();
     expect(res.confidence).toBe(0);
+  });
+
+  it('reads Phase 6 gold (with k and .), turrets, and lords', () => {
+    const reader = new TemplateFieldReader(buildTemplates());
+    const goldThresh: ColorThreshold = { r: 248, g: 215, b: 120, maxDist: 90, minLuma: 130 };
+
+    const goldCrop = renderTextCrop('12.4k', [248, 215, 120], [15, 20, 28]);
+    const g = reader.readField('blueGold', goldCrop, goldThresh);
+    expect(g.raw).toBe('12.4k');
+    expect(g.value).toBe(12400);
+    expect(g.confidence).toBeGreaterThan(0.05);
+
+    const turretCrop = renderTextCrop('4', [245, 245, 245], [15, 20, 28]);
+    const t = reader.readField('blueTurrets', turretCrop, WHITE_THRESH);
+    expect(t.raw).toBe('4');
+    expect(t.value).toBe(4);
+
+    const lordCrop = renderTextCrop('2', [245, 245, 245], [15, 20, 28]);
+    const l = reader.readField('redLords', lordCrop, WHITE_THRESH);
+    expect(l.raw).toBe('2');
+    expect(l.value).toBe(2);
   });
 });

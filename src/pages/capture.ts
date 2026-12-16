@@ -1,6 +1,7 @@
 import { formatFieldValue, loadProfileFromStorage } from '../shared/profile.ts';
 import {
   FIELD_NAMES,
+  FIELD_READ_RATES_HZ,
   REGION_NAMES,
   type CropPreviewPayload,
   type FrameTelemetry,
@@ -81,6 +82,7 @@ app.innerHTML = `
       <thead>
         <tr>
           <th>Field</th>
+          <th>Rate</th>
           <th>Raw</th>
           <th>Parsed</th>
           <th>Validated</th>
@@ -94,6 +96,7 @@ app.innerHTML = `
           (f) => `
           <tr>
             <td><strong>${f}</strong></td>
+            <td class="muted">${FIELD_READ_RATES_HZ[f]}/s</td>
             <td id="raw-${f}">—</td>
             <td id="parsed-${f}">—</td>
             <td id="val-${f}" style="font-weight: 700;">—</td>

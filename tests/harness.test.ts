@@ -19,6 +19,12 @@ function validatedRow(
     timer: { field: 'timer', value: timer[0], status: timer[1], t, confidence: 0.3, raw: '' },
     blueKills: { field: 'blueKills', value: blue[0], status: blue[1], t, confidence: 0.3, raw: '' },
     redKills: { field: 'redKills', value: red[0], status: red[1], t, confidence: 0.3, raw: '' },
+    blueGold: { field: 'blueGold', value: null, status: 'held', t, confidence: 0, raw: '' },
+    redGold: { field: 'redGold', value: null, status: 'held', t, confidence: 0, raw: '' },
+    blueTurrets: { field: 'blueTurrets', value: null, status: 'held', t, confidence: 0, raw: '' },
+    redTurrets: { field: 'redTurrets', value: null, status: 'held', t, confidence: 0, raw: '' },
+    blueLords: { field: 'blueLords', value: null, status: 'held', t, confidence: 0, raw: '' },
+    redLords: { field: 'redLords', value: null, status: 'held', t, confidence: 0, raw: '' },
   };
 }
 

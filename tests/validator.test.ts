@@ -147,7 +147,7 @@ describe('HudValidator rules', () => {
       1000,
       true,
     );
-    expect(r1.wsUpdates.length).toBe(3);
+    expect(r1.wsUpdates.length).toBe(9);
 
     // Identical values and status -> 0 WS updates
     const r2 = v.update(
@@ -172,5 +172,81 @@ describe('HudValidator rules', () => {
       true,
     );
     expect(r3.wsUpdates).toEqual([{ field: 'timer', value: 11, status: 'ok', t: 2000 }]);
+  });
+
+  it('enforces upper bounds and monotonic rules for turrets and lords', () => {
+    const v = new HudValidator({ maxTurrets: 9, maxLords: 10 });
+    v.update(
+      {
+        blueTurrets: read('blueTurrets', 3, 0.4),
+        redLords: read('redLords', 1, 0.4),
+      },
+      1000,
+      true,
+    );
+
+    // Out-of-bounds values refused
+    const oob = v.update(
+      {
+        blueTurrets: read('blueTurrets', 12, 0.4),
+        redLords: read('redLords', 15, 0.4),
+      },
+      2000,
+      true,
+    );
+    expect(oob.validated.blueTurrets.value).toBe(3);
+    expect(oob.validated.blueTurrets.status).toBe('held');
+    expect(oob.validated.redLords.value).toBe(1);
+    expect(oob.validated.redLords.status).toBe('held');
+
+    // Backwards values refused
+    const back = v.update(
+      {
+        blueTurrets: read('blueTurrets', 2, 0.4),
+        redLords: read('redLords', 0, 0.4),
+      },
+      3000,
+      true,
+    );
+    expect(back.validated.blueTurrets.value).toBe(3);
+    expect(back.validated.redLords.value).toBe(1);
+  });
+
+  it('enforces gold monotonicity only when goldIsEarned is true', () => {
+    const earned = new HudValidator({ goldIsEarned: true });
+    earned.update({ blueGold: read('blueGold', 15000, 0.4) }, 1000, true);
+    const earnedDrop = earned.update({ blueGold: read('blueGold', 14200, 0.4) }, 1500, true);
+    expect(earnedDrop.validated.blueGold.value).toBe(15000);
+    expect(earnedDrop.validated.blueGold.status).toBe('held');
+
+    const current = new HudValidator({ goldIsEarned: false });
+    current.update({ blueGold: read('blueGold', 15000, 0.4) }, 1000, true);
+    const currentDrop = current.update({ blueGold: read('blueGold', 14200, 0.4) }, 1500, true);
+    expect(currentDrop.validated.blueGold.value).toBe(14200);
+    expect(currentDrop.validated.blueGold.status).toBe('ok');
+  });
+
+  it('preserves state of unscheduled fields without marking them refused', () => {
+    const v = new HudValidator();
+    v.update(
+      {
+        blueKills: read('blueKills', 4, 0.4),
+        blueTurrets: read('blueTurrets', 2, 0.4),
+      },
+      1000,
+      true,
+      new Set<FieldName>(['blueKills', 'blueTurrets']),
+    );
+
+    // Next frame 100ms later: only blueKills is scheduled, blueTurrets is not
+    const next = v.update(
+      { blueKills: read('blueKills', 5, 0.4) },
+      1100,
+      true,
+      new Set<FieldName>(['blueKills']),
+    );
+    expect(next.validated.blueKills.value).toBe(5);
+    expect(next.validated.blueTurrets.value).toBe(2);
+    expect(next.validated.blueTurrets.status).toBe('ok');
   });
 });

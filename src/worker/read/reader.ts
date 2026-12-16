@@ -1,4 +1,4 @@
-import { parseTimerString } from '../../shared/profile.ts';
+import { parseGoldString, parseTimerString } from '../../shared/profile.ts';
 import type {
   ColorThreshold,
   FieldName,
@@ -26,12 +26,37 @@ const DIGIT_LABELS: ReadonlySet<GlyphLabel> = new Set([
   '9',
 ]);
 const COLON_LABELS: ReadonlySet<GlyphLabel> = new Set([':']);
+const GOLD_LABELS: ReadonlySet<GlyphLabel> = new Set([
+  '0',
+  '1',
+  '2',
+  '3',
+  '4',
+  '5',
+  '6',
+  '7',
+  '8',
+  '9',
+  'k',
+  '.',
+]);
 
 export interface ExtractedGlyph {
   index: number;
   box: GlyphBox;
   normalized: Uint8Array;
   bits: string;
+}
+
+function segmentField(field: FieldName, binary: BinaryImage): GlyphBox[] {
+  if (field === 'timer') {
+    return segmentTimerFixedCells(binary, 5);
+  }
+  if (field === 'blueGold' || field === 'redGold') {
+    // Allow smaller connected components so '.' in "12.4k" is preserved
+    return segmentConnectedComponents(binary, 2, 0.08);
+  }
+  return segmentConnectedComponents(binary);
 }
 
 /**
@@ -44,10 +69,7 @@ export function extractFieldGlyphs(
   threshold: ColorThreshold,
 ): { binary: BinaryImage; glyphs: ExtractedGlyph[] } {
   const binary = thresholdCrop(rgba, threshold);
-  const boxes =
-    field === 'timer'
-      ? segmentTimerFixedCells(binary, 5)
-      : segmentConnectedComponents(binary);
+  const boxes = segmentField(field, binary);
 
   const glyphs: ExtractedGlyph[] = boxes.map((box, index) => {
     const normalized = normalizeGlyph(box.bitmap);
@@ -148,8 +170,6 @@ export class TemplateFieldReader {
           };
         }
         raw += m.label;
-        // Colon only has 1 class in COLON_LABELS; don't let colon artificially cap or inflate confidence:
-        // Score colon against all templates for true margin check.
         if (i === 2) {
           const colonAll = matchGlyph(norm, this.compiled);
           const colonConf = colonAll.label === ':' ? colonAll.confidence : 0;
@@ -170,9 +190,53 @@ export class TemplateFieldReader {
       };
     }
 
-    // Team kills (blueKills / redKills): 1 to 3 digits via connected components
-    const boxes = segmentConnectedComponents(binary);
-    if (boxes.length === 0 || boxes.length > 3) {
+    if (field === 'blueGold' || field === 'redGold') {
+      const boxes = segmentField(field, binary);
+      if (boxes.length === 0 || boxes.length > 7) {
+        return {
+          field,
+          raw: '',
+          value: null,
+          confidence: 0,
+          ms: performance.now() - t0,
+          skipped: false,
+        };
+      }
+
+      let raw = '';
+      let minConf = 1;
+      for (const box of boxes) {
+        const norm = normalizeGlyph(box.bitmap);
+        const m = matchGlyph(norm, this.compiled, GOLD_LABELS);
+        if (!m.label) {
+          return {
+            field,
+            raw,
+            value: null,
+            confidence: 0,
+            ms: performance.now() - t0,
+            skipped: false,
+          };
+        }
+        raw += m.label;
+        if (m.confidence < minConf) minConf = m.confidence;
+      }
+
+      const value = parseGoldString(raw);
+      return {
+        field,
+        raw,
+        value,
+        confidence: value === null ? 0 : minConf,
+        ms: performance.now() - t0,
+        skipped: false,
+      };
+    }
+
+    // Integer count fields: blueKills, redKills, blueTurrets, redTurrets, blueLords, redLords
+    const maxDigits = field === 'blueKills' || field === 'redKills' ? 3 : 2;
+    const boxes = segmentField(field, binary);
+    if (boxes.length === 0 || boxes.length > maxDigits) {
       return {
         field,
         raw: '',

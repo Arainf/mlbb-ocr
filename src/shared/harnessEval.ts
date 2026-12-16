@@ -48,12 +48,18 @@ export class HarnessEvaluator {
   private readonly counts: Record<
     FieldName,
     { total: number; accepted: number; refused: number; wrong: number }
-  > = {
-    timer: { total: 0, accepted: 0, refused: 0, wrong: 0 },
-    blueKills: { total: 0, accepted: 0, refused: 0, wrong: 0 },
-    redKills: { total: 0, accepted: 0, refused: 0, wrong: 0 },
-  };
+  >;
   private readonly wrongCases: WrongAcceptedCase[] = [];
+
+  constructor() {
+    this.counts = {} as Record<
+      FieldName,
+      { total: number; accepted: number; refused: number; wrong: number }
+    >;
+    for (const field of FIELD_NAMES) {
+      this.counts[field] = { total: 0, accepted: 0, refused: 0, wrong: 0 };
+    }
+  }
 
   recordFrame(
     label: LabelRow,
@@ -64,7 +70,6 @@ export class HarnessEvaluator {
     this.frameDurations.push(frameMs);
 
     if (!label.hud) {
-      // HUD hidden frames: if a field was falsely accepted as 'ok', count as wrong-but-accepted
       for (const field of FIELD_NAMES) {
         const v = validated[field];
         if (v.status === 'ok' && v.value !== null) {
@@ -87,7 +92,7 @@ export class HarnessEvaluator {
 
     for (const field of FIELD_NAMES) {
       const expected = label[field];
-      if (expected === null) continue;
+      if (expected === null || expected === undefined) continue;
 
       const c = this.counts[field];
       c.total += 1;

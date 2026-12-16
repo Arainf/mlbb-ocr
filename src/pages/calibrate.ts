@@ -26,6 +26,12 @@ const REGION_COLORS: Record<RegionName, string> = {
   timer: '#fbbf24',
   blueKills: '#4da6ff',
   redKills: '#ff5c6c',
+  blueGold: '#f59e0b',
+  redGold: '#fb923c',
+  blueTurrets: '#38bdf8',
+  redTurrets: '#f43f5e',
+  blueLords: '#a78bfa',
+  redLords: '#c084fc',
   anchor: '#22c55e',
 };
 
@@ -92,6 +98,12 @@ app.innerHTML = `
         <label>Max Dist: <input id="thresh-dist" type="number" min="10" max="440" value="105" style="width:66px;" /></label>
         <label>Min Luma: <input id="thresh-luma" type="number" min="0" max="255" value="150" style="width:66px;" /></label>
       </div>
+      <div class="row" style="margin-bottom: 10px;">
+        <label class="muted" style="font-size:12px;">
+          <input id="gold-earned" type="checkbox" checked />
+          HUD gold is total earned (enforce never-goes-back)
+        </label>
+      </div>
       <div class="row">
         <div>
           <div class="stat-label">Raw Crop (4×)</div>
@@ -105,9 +117,9 @@ app.innerHTML = `
     </div>
 
     <div class="panel">
-      <h2>Template Tool (Phase 3)</h2>
+      <h2>Template Tool (Phase 3 &amp; 6)</h2>
       <p class="muted" style="margin-top:0; font-size:12px;">
-        Click a segmented 16×24 glyph below, then click its label (0–9 or :) to add it to the profile.
+        Click a segmented 16×24 glyph below, then click its label (0–9, :, k, or .) to add it to the profile.
       </p>
       <div id="extracted-glyphs" class="glyph-grid" style="margin-bottom: 12px;"></div>
       <div class="row" id="label-buttons" style="margin-bottom: 12px;">
@@ -142,6 +154,7 @@ const threshFieldSelect = document.getElementById('thresh-field') as HTMLSelectE
 const threshColorInput = document.getElementById('thresh-color') as HTMLInputElement;
 const threshDistInput = document.getElementById('thresh-dist') as HTMLInputElement;
 const threshLumaInput = document.getElementById('thresh-luma') as HTMLInputElement;
+const goldEarnedInput = document.getElementById('gold-earned') as HTMLInputElement;
 const threshRawCanvas = document.getElementById('thresh-raw') as HTMLCanvasElement;
 const threshBinCanvas = document.getElementById('thresh-bin') as HTMLCanvasElement;
 
@@ -173,11 +186,16 @@ function hexToRgb(hex: string): { r: number; g: number; b: number } {
 function syncProfileToUi(): void {
   profileNameInput.value = profile.name;
   anchorSimInput.value = String(profile.anchorRef?.minSimilarity ?? 0.85);
+  goldEarnedInput.checked = profile.validation.goldIsEarned;
   syncThresholdControls();
   renderSavedTemplates();
   renderFrameOverlay();
   refreshFieldInspection();
 }
+
+goldEarnedInput.addEventListener('change', () => {
+  profile.validation.goldIsEarned = goldEarnedInput.checked;
+});
 
 function syncThresholdControls(): void {
   const th = profile.thresholds[activeField];

@@ -139,12 +139,11 @@ function main(): void {
   }
 
   const { width, height } = probeVideoDimensions(videoPath);
-  const rects = {
-    anchor: cropRectToPixels(profile.anchor, width, height),
-    timer: cropRectToPixels(profile.fields.timer, width, height),
-    blueKills: cropRectToPixels(profile.fields.blueKills, width, height),
-    redKills: cropRectToPixels(profile.fields.redKills, width, height),
-  };
+  const anchorRect = cropRectToPixels(profile.anchor, width, height);
+  const fieldRects = {} as Record<FieldName, PixelRect>;
+  for (const field of FIELD_NAMES) {
+    fieldRects[field] = cropRectToPixels(profile.fields[field], width, height);
+  }
 
   const pipeline = new HudPipeline(profile);
   const evaluator = new HarnessEvaluator();
@@ -156,18 +155,20 @@ function main(): void {
 
     const t0 = performance.now();
     const crops: FrameCrops = {
-      anchor: sliceCrop(frame, width, rects.anchor),
-      timer: sliceCrop(frame, width, rects.timer),
-      blueKills: sliceCrop(frame, width, rects.blueKills),
-      redKills: sliceCrop(frame, width, rects.redKills),
+      anchor: sliceCrop(frame, width, anchorRect),
     };
-    const res = pipeline.processCrops(crops, row.t * 1000);
+    for (const field of FIELD_NAMES) {
+      crops[field] = sliceCrop(frame, width, fieldRects[field]);
+    }
+    const res = pipeline.processCrops(crops, row.t * 1000, { ignoreSchedule: true });
     const elapsed = performance.now() - t0;
 
     evaluator.recordFrame(row, res.validated, elapsed, (field: FieldName) => {
+      const crop = crops[field];
+      if (!crop) return undefined;
       mkdirSync(outDir, { recursive: true });
       const file = resolve(outDir, `wrong_${++wrongIdx}_${field}_${row.t.toFixed(2)}s.ppm`);
-      saveCropPpm(file, crops[field]);
+      saveCropPpm(file, crop);
       return file;
     });
   }

@@ -9,9 +9,11 @@ import {
 import {
   cropRectToPixels,
   formatFieldValue,
+  formatGoldValue,
   formatSecondsAsTimer,
   loadProfileFromStorage,
   normalizeProfile,
+  parseGoldString,
   parseTimerString,
 } from '../shared/profile.ts';
 import {
@@ -78,7 +80,7 @@ app.innerHTML = `
           <p class="muted" style="font-size:12px; margin-top:0;">
             Press <span class="kbd">Enter</span> to accept &amp; step next. Edit any field to override.
           </p>
-          <div style="display:grid; gap:10px; max-width:340px;">
+          <div style="display:grid; gap:8px; max-width:360px;">
             <label class="row" style="justify-content:space-between;">
               <span>HUD Visible</span>
               <input id="in-hud" type="checkbox" checked />
@@ -88,14 +90,34 @@ app.innerHTML = `
               <input id="in-timer" type="text" placeholder="00:00" style="width:120px;" />
             </label>
             <label class="row" style="justify-content:space-between;">
-              <span>Blue Kills</span>
-              <input id="in-blue" type="number" min="0" style="width:120px;" />
+              <span>Blue / Red Kills</span>
+              <span class="row" style="gap:6px;">
+                <input id="in-blue" type="number" min="0" placeholder="B" style="width:57px;" />
+                <input id="in-red" type="number" min="0" placeholder="R" style="width:57px;" />
+              </span>
             </label>
             <label class="row" style="justify-content:space-between;">
-              <span>Red Kills</span>
-              <input id="in-red" type="number" min="0" style="width:120px;" />
+              <span>Blue / Red Gold</span>
+              <span class="row" style="gap:6px;">
+                <input id="in-blue-gold" type="text" placeholder="12.4k" style="width:74px;" />
+                <input id="in-red-gold" type="text" placeholder="11.8k" style="width:74px;" />
+              </span>
             </label>
-            <div class="row">
+            <label class="row" style="justify-content:space-between;">
+              <span>Blue / Red Turrets</span>
+              <span class="row" style="gap:6px;">
+                <input id="in-blue-turrets" type="number" min="0" max="9" placeholder="B" style="width:57px;" />
+                <input id="in-red-turrets" type="number" min="0" max="9" placeholder="R" style="width:57px;" />
+              </span>
+            </label>
+            <label class="row" style="justify-content:space-between;">
+              <span>Blue / Red Lords</span>
+              <span class="row" style="gap:6px;">
+                <input id="in-blue-lords" type="number" min="0" max="10" placeholder="B" style="width:57px;" />
+                <input id="in-red-lords" type="number" min="0" max="10" placeholder="R" style="width:57px;" />
+              </span>
+            </label>
+            <div class="row" style="margin-top:4px;">
               <button id="btn-accept-next" class="primary" disabled>Accept &amp; Next (Enter)</button>
               <button id="btn-next-flag" disabled>Next Flagged (<span id="flag-count">0</span>)</button>
             </div>
@@ -127,7 +149,6 @@ let readerRedPreds: (number | null)[] = [];
 let flaggedIndices: number[] = [];
 let cursor = 0;
 
-// Dedicated offscreen canvases for crop-only extraction
 const cropCanvases: Partial<Record<RegionName, HTMLCanvasElement>> = {};
 function getCropCanvas(region: RegionName, w: number, h: number): HTMLCanvasElement {
   let c = cropCanvases[region];
@@ -156,12 +177,11 @@ function extractCropsFromVideo(video: HTMLVideoElement, prof: Profile): FrameCro
     return { width: imgData.width, height: imgData.height, data: imgData.data };
   };
 
-  return {
-    anchor: grab('anchor'),
-    timer: grab('timer'),
-    blueKills: grab('blueKills'),
-    redKills: grab('redKills'),
-  };
+  const crops: FrameCrops = { anchor: grab('anchor') };
+  for (const field of FIELD_NAMES) {
+    crops[field] = grab(field);
+  }
+  return crops;
 }
 
 function cropToDataUrl(rgba: RgbaImage): string {
@@ -217,6 +237,12 @@ const inHud = document.getElementById('in-hud') as HTMLInputElement;
 const inTimer = document.getElementById('in-timer') as HTMLInputElement;
 const inBlue = document.getElementById('in-blue') as HTMLInputElement;
 const inRed = document.getElementById('in-red') as HTMLInputElement;
+const inBlueGold = document.getElementById('in-blue-gold') as HTMLInputElement;
+const inRedGold = document.getElementById('in-red-gold') as HTMLInputElement;
+const inBlueTurrets = document.getElementById('in-blue-turrets') as HTMLInputElement;
+const inRedTurrets = document.getElementById('in-red-turrets') as HTMLInputElement;
+const inBlueLords = document.getElementById('in-blue-lords') as HTMLInputElement;
+const inRedLords = document.getElementById('in-red-lords') as HTMLInputElement;
 
 const btnInitLabels = document.getElementById('btn-init-labels') as HTMLButtonElement;
 const btnAutoTimer = document.getElementById('btn-auto-timer') as HTMLButtonElement;
@@ -256,6 +282,12 @@ async function showLabelAt(idx: number): Promise<void> {
   inTimer.value = row.timer !== null ? formatSecondsAsTimer(row.timer) : '';
   inBlue.value = row.blueKills !== null ? String(row.blueKills) : '';
   inRed.value = row.redKills !== null ? String(row.redKills) : '';
+  inBlueGold.value = row.blueGold != null ? formatGoldValue(row.blueGold) : '';
+  inRedGold.value = row.redGold != null ? formatGoldValue(row.redGold) : '';
+  inBlueTurrets.value = row.blueTurrets != null ? String(row.blueTurrets) : '';
+  inRedTurrets.value = row.redTurrets != null ? String(row.redTurrets) : '';
+  inBlueLords.value = row.blueLords != null ? String(row.blueLords) : '';
+  inRedLords.value = row.redLords != null ? String(row.redLords) : '';
 
   if (videoEl) {
     await seekVideo(videoEl, row.t);
@@ -267,18 +299,28 @@ async function showLabelAt(idx: number): Promise<void> {
   updateButtonStates();
 }
 
+function parseOptionalIntInput(el: HTMLInputElement, hud: boolean): number | null {
+  if (!hud || el.value.trim() === '') return null;
+  const n = Number(el.value);
+  return Number.isFinite(n) ? Math.round(n) : null;
+}
+
 function commitCurrentInputs(): void {
   if (!labels[cursor]) return;
   const hud = inHud.checked;
   const timer = hud && inTimer.value.trim() ? parseTimerString(inTimer.value) : null;
-  const blueKills = hud && inBlue.value.trim() !== '' ? Number(inBlue.value) : null;
-  const redKills = hud && inRed.value.trim() !== '' ? Number(inRed.value) : null;
   labels[cursor] = {
     t: labels[cursor].t,
     hud,
     timer: Number.isFinite(timer) ? timer : null,
-    blueKills: blueKills !== null && Number.isFinite(blueKills) ? Math.round(blueKills) : null,
-    redKills: redKills !== null && Number.isFinite(redKills) ? Math.round(redKills) : null,
+    blueKills: parseOptionalIntInput(inBlue, hud),
+    redKills: parseOptionalIntInput(inRed, hud),
+    blueGold: hud && inBlueGold.value.trim() ? parseGoldString(inBlueGold.value) : null,
+    redGold: hud && inRedGold.value.trim() ? parseGoldString(inRedGold.value) : null,
+    blueTurrets: parseOptionalIntInput(inBlueTurrets, hud),
+    redTurrets: parseOptionalIntInput(inRedTurrets, hud),
+    blueLords: parseOptionalIntInput(inBlueLords, hud),
+    redLords: parseOptionalIntInput(inRedLords, hud),
   };
 }
 
@@ -331,13 +373,19 @@ btnInitLabels.addEventListener('click', async () => {
   for (let t = 0; t <= duration; t += STEP_SEC) {
     await seekVideo(videoEl, t);
     const crops = extractCropsFromVideo(videoEl, profile);
-    const res = pipeline.processCrops(crops, t * 1000);
+    const res = pipeline.processCrops(crops, t * 1000, { ignoreSchedule: true });
     labels.push({
       t: Number(t.toFixed(3)),
       hud: res.hudVisible,
       timer: res.hudVisible ? res.reads.timer.value : null,
       blueKills: res.hudVisible ? res.reads.blueKills.value : null,
       redKills: res.hudVisible ? res.reads.redKills.value : null,
+      blueGold: res.hudVisible ? res.reads.blueGold.value : null,
+      redGold: res.hudVisible ? res.reads.redGold.value : null,
+      blueTurrets: res.hudVisible ? res.reads.blueTurrets.value : null,
+      redTurrets: res.hudVisible ? res.reads.redTurrets.value : null,
+      blueLords: res.hudVisible ? res.reads.blueLords.value : null,
+      redLords: res.hudVisible ? res.reads.redLords.value : null,
     });
     readerTimerPreds.push(res.reads.timer.value);
     readerBluePreds.push(res.reads.blueKills.value);
@@ -348,7 +396,6 @@ btnInitLabels.addEventListener('click', async () => {
   await showLabelAt(0);
 });
 
-// Timer auto-label
 btnAutoTimer.addEventListener('click', () => {
   commitCurrentInputs();
   const anchor = labels[cursor];
@@ -363,14 +410,12 @@ btnAutoTimer.addEventListener('click', () => {
   void showLabelAt(cursor);
 });
 
-// Kills auto-label (transition review + stretch fill)
 btnAutoKills.addEventListener('click', () => {
   commitCurrentInputs();
   const blueTrans = findKillTransitionIndices(readerBluePreds);
   const redTrans = findKillTransitionIndices(readerRedPreds);
   const merged = Array.from(new Set([...blueTrans, ...redTrans])).sort((a, b) => a - b);
 
-  // Fill stretches from currently populated rows at transition points
   const blueConfirmed = blueTrans
     .map((idx) => ({ index: idx, value: labels[idx]?.blueKills }))
     .filter((x): x is { index: number; value: number } => typeof x.value === 'number');
@@ -386,7 +431,6 @@ btnAutoKills.addEventListener('click', () => {
   void showLabelAt(merged[0] ?? cursor);
 });
 
-// Step & keyboard shortcuts
 btnStepPrev.addEventListener('click', () => {
   commitCurrentInputs();
   void showLabelAt(cursor - 1);
@@ -419,7 +463,6 @@ window.addEventListener('keydown', (ev) => {
   }
 });
 
-// Export JSONL
 btnExportJsonl.addEventListener('click', () => {
   commitCurrentInputs();
   const matchId = (document.getElementById('match-id') as HTMLInputElement).value.trim() || 'match01';
@@ -434,7 +477,6 @@ btnExportJsonl.addEventListener('click', () => {
   lblStatus.textContent = `Exported ${labels.length} rows as ${matchId}.jsonl (save under labels/ or labels/test/).`;
 });
 
-// Full-speed harness runner
 btnRunHarness.addEventListener('click', async () => {
   if (!videoEl || !labels.length) return;
   btnRunHarness.disabled = true;
@@ -446,12 +488,13 @@ btnRunHarness.addEventListener('click', async () => {
     await seekVideo(videoEl, row.t);
     const t0 = performance.now();
     const crops = extractCropsFromVideo(videoEl, profile);
-    const res = pipeline.processCrops(crops, row.t * 1000);
+    const res = pipeline.processCrops(crops, row.t * 1000, { ignoreSchedule: true });
     const elapsed = performance.now() - t0;
 
-    evaluator.recordFrame(row, res.validated, elapsed, (field: FieldName) =>
-      cropToDataUrl(crops[field]),
-    );
+    evaluator.recordFrame(row, res.validated, elapsed, (field: FieldName) => {
+      const crop = crops[field];
+      return crop ? cropToDataUrl(crop) : undefined;
+    });
 
     if (i % 10 === 0 || i === labels.length - 1) {
       runProgressEl.textContent = `Evaluated ${i + 1} / ${labels.length} frames...`;

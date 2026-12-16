@@ -1,11 +1,20 @@
 import type { LabelRow } from './types.ts';
 
+function optInt(v: unknown): number | null | undefined {
+  if (v === undefined) return undefined;
+  if (v === null) return null;
+  if (typeof v === 'number' && Number.isFinite(v)) return Math.round(v);
+  return null;
+}
+
 export function serializeLabelsJsonl(rows: readonly LabelRow[]): string {
-  return rows
-    .slice()
-    .sort((a, b) => a.t - b.t)
-    .map((r) => JSON.stringify(r))
-    .join('\n') + (rows.length ? '\n' : '');
+  return (
+    rows
+      .slice()
+      .sort((a, b) => a.t - b.t)
+      .map((r) => JSON.stringify(r))
+      .join('\n') + (rows.length ? '\n' : '')
+  );
 }
 
 export function parseLabelsJsonl(text: string): LabelRow[] {
@@ -15,13 +24,26 @@ export function parseLabelsJsonl(text: string): LabelRow[] {
     if (!line) continue;
     const obj = JSON.parse(line) as Partial<LabelRow>;
     if (typeof obj.t !== 'number' || !Number.isFinite(obj.t)) continue;
-    rows.push({
+    const row: LabelRow = {
       t: Number(obj.t.toFixed(3)),
       timer: typeof obj.timer === 'number' ? Math.round(obj.timer) : null,
       blueKills: typeof obj.blueKills === 'number' ? Math.round(obj.blueKills) : null,
       redKills: typeof obj.redKills === 'number' ? Math.round(obj.redKills) : null,
       hud: Boolean(obj.hud),
-    });
+    };
+    const blueGold = optInt(obj.blueGold);
+    const redGold = optInt(obj.redGold);
+    const blueTurrets = optInt(obj.blueTurrets);
+    const redTurrets = optInt(obj.redTurrets);
+    const blueLords = optInt(obj.blueLords);
+    const redLords = optInt(obj.redLords);
+    if (blueGold !== undefined) row.blueGold = blueGold;
+    if (redGold !== undefined) row.redGold = redGold;
+    if (blueTurrets !== undefined) row.blueTurrets = blueTurrets;
+    if (redTurrets !== undefined) row.redTurrets = redTurrets;
+    if (blueLords !== undefined) row.blueLords = blueLords;
+    if (redLords !== undefined) row.redLords = redLords;
+    rows.push(row);
   }
   rows.sort((a, b) => a.t - b.t);
   return rows;
@@ -33,10 +55,6 @@ export interface AutoTimerResult {
   flaggedIndices: number[];
 }
 
-/**
- * Auto-label timer values across all HUD-visible rows from a single confirmed anchor frame.
- * Flags any row where the reader's raw prediction differs from the clock-derived timer.
- */
 export function autoLabelTimer(
   rows: readonly LabelRow[],
   anchorT: number,
@@ -58,10 +76,6 @@ export function autoLabelTimer(
   return { rows: nextRows, flaggedIndices };
 }
 
-/**
- * Find frame indices where a kill count reader prediction changes (transitions),
- * so the labeller only needs to review around change points.
- */
 export function findKillTransitionIndices(
   predictions: readonly (number | null)[],
 ): number[] {
@@ -78,13 +92,9 @@ export function findKillTransitionIndices(
   return indices;
 }
 
-/**
- * Fill constant stretches between confirmed kill labels (step-function interpolation).
- * Each keyframe is { index, value }. Frames before the first keyframe keep their existing value.
- */
 export function fillKillStretches(
   rows: readonly LabelRow[],
-  field: 'blueKills' | 'redKills',
+  field: 'blueKills' | 'redKills' | 'blueTurrets' | 'redTurrets' | 'blueLords' | 'redLords',
   confirmed: ReadonlyArray<{ index: number; value: number }>,
 ): LabelRow[] {
   if (confirmed.length === 0) return rows.map((r) => ({ ...r }));
