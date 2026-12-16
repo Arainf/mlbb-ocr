@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Overlay — MLBB HUD Reader</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        background: transparent;
+        overflow: hidden;
+        font-family: 'Inter', system-ui, -apple-system, sans-serif;
+        color: #ffffff;
+      }
+      #overlay-root {
+        width: 100vw;
+        height: 100vh;
+        display: flex;
+        align-items: flex-start;
+        justify-content: center;
+        padding-top: 16px;
+        box-sizing: border-box;
+      }
+      .scoreboard {
+        display: flex;
+        align-items: center;
+        gap: 16px;
+        background: rgba(10, 14, 24, 0.82);
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        border-radius: 10px;
+        padding: 10px 24px;
+        box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
+        transition: opacity 0.2s ease;
+      }
+      .scoreboard.hidden {
+        opacity: 0;
+      }
+      .team-kills {
+        min-width: 56px;
+        text-align: center;
+        font-size: 36px;
+        font-weight: 800;
+        font-variant-numeric: tabular-nums;
+        letter-spacing: -0.02em;
+        transition: opacity 0.15s ease;
+      }
+      .team-kills.blue {
+        color: #4da6ff;
+      }
+      .team-kills.red {
+        color: #ff5c6c;
+      }
+      .timer {
+        min-width: 96px;
+        text-align: center;
+        font-size: 28px;
+        font-weight: 700;
+        font-variant-numeric: tabular-nums;
+        color: #f4f6fb;
+        padding: 0 12px;
+        border-left: 1px solid rgba(255, 255, 255, 0.15);
+        border-right: 1px solid rgba(255, 255, 255, 0.15);
+        transition: opacity 0.15s ease;
+      }
+      .field-hidden {
+        opacity: 0;
+      }
+      .field-held {
+        opacity: 0.72;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="overlay-root"></div>
+    <script type="module" src="/src/pages/overlay.ts"></script>
+  </body>
+</html>
