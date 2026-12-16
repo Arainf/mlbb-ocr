@@ -1,7 +1,8 @@
-import { formatFieldValue, loadProfileFromStorage } from '../shared/profile.ts';
+import { formatFieldValue, formatKdaValue, loadProfileFromStorage } from '../shared/profile.ts';
 import {
   FIELD_NAMES,
   FIELD_READ_RATES_HZ,
+  PLAYER_COUNT,
   REGION_NAMES,
   type CropPreviewPayload,
   type FrameTelemetry,
@@ -30,9 +31,14 @@ app.innerHTML = `
         <button id="btn-record" disabled>Record .webm</button>
         <button id="btn-reset">Reset Match State</button>
         <button id="btn-reload-profile">Reload Profile</button>
+        <label class="btn" style="display:inline-flex; align-items:center;">
+          Load glyphs.onnx
+          <input id="input-onnx" type="file" accept=".onnx" style="display:none;" />
+        </label>
       </div>
       <div class="row">
         <span id="capture-mode" class="badge">Idle</span>
+        <span id="onnx-badge" class="badge">Templates</span>
         <span id="ws-status" class="pill held">WS: Disconnected</span>
         <span id="hud-status" class="pill held">HUD: —</span>
       </div>
@@ -109,6 +115,43 @@ app.innerHTML = `
       </tbody>
     </table>
   </section>
+
+  <section class="panel">
+    <div class="row" style="justify-content: space-between; margin-bottom: 10px;">
+      <h2 style="margin:0;">Players (KDA 2/frame Round-Robin, Level 1/s)</h2>
+      <div class="row" id="crosscheck-badges">
+        <span id="cc-bk" class="pill ok">Blue K=Team</span>
+        <span id="cc-rk" class="pill ok">Red K=Team</span>
+        <span id="cc-bd" class="pill ok">Blue D≥Opp</span>
+        <span id="cc-rd" class="pill ok">Red D≥Opp</span>
+      </div>
+    </div>
+    <table>
+      <thead>
+        <tr>
+          <th>Player</th>
+          <th>KDA</th>
+          <th>KDA Status</th>
+          <th>Level</th>
+          <th>Level Status</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${Array.from({ length: PLAYER_COUNT }, (_, i) => {
+          const label = i < 5 ? `Blue ${i + 1}` : `Red ${i - 4}`;
+          return `
+            <tr>
+              <td><strong>${label}</strong></td>
+              <td id="p-kda-${i}">—</td>
+              <td id="p-kda-st-${i}"><span class="pill held">—</span></td>
+              <td id="p-lvl-${i}">—</td>
+              <td id="p-lvl-st-${i}"><span class="pill held">—</span></td>
+            </tr>
+          `;
+        }).join('')}
+      </tbody>
+    </table>
+  </section>
 `;
 
 const btnStart = document.getElementById('btn-start') as HTMLButtonElement;
@@ -136,6 +179,8 @@ let recordedChunks: Blob[] = [];
 let ws: WebSocket | null = null;
 let wsReconnectTimer: number | null = null;
 
+const onnxBadgeEl = document.getElementById('onnx-badge')!;
+
 function ensureWorker(): Worker {
   if (!worker) {
     worker = new Worker(new URL('../worker/reader.worker.ts', import.meta.url), {
@@ -144,10 +189,14 @@ function ensureWorker(): Worker {
     worker.onmessage = (ev: MessageEvent) => {
       const msg = ev.data as
         | { type: 'telemetry'; telemetry: FrameTelemetry }
+        | { type: 'onnxStatus'; loaded: boolean; message: string }
         | { type: 'error'; message: string };
       if (msg.type === 'telemetry') {
         renderTelemetry(msg.telemetry);
         sendWsUpdates(msg.telemetry.wsUpdates);
+      } else if (msg.type === 'onnxStatus') {
+        onnxBadgeEl.textContent = msg.loaded ? 'ONNX WASM' : 'Templates';
+        statusMsgEl.textContent = msg.message;
       } else if (msg.type === 'error') {
         statusMsgEl.textContent = `Worker error: ${msg.message}`;
       }
@@ -156,6 +205,15 @@ function ensureWorker(): Worker {
   }
   return worker;
 }
+
+(document.getElementById('input-onnx') as HTMLInputElement).addEventListener('change', async (ev) => {
+  const file = (ev.target as HTMLInputElement).files?.[0];
+  if (!file) return;
+  const w = ensureWorker();
+  const buffer = await file.arrayBuffer();
+  w.postMessage({ type: 'loadOnnx', buffer }, [buffer]);
+  statusMsgEl.textContent = `Loading ${file.name} into worker (WASM)...`;
+});
 
 function connectWs(): void {
   if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
@@ -248,6 +306,24 @@ function renderTelemetry(t: FrameTelemetry): void {
     document.getElementById(`st-${field}`)!.innerHTML = `<span class="pill ${v.status}">${v.status}</span>`;
     document.getElementById(`conf-${field}`)!.textContent = r.confidence.toFixed(3);
     document.getElementById(`ms-${field}`)!.textContent = `${r.ms.toFixed(2)}${r.skipped ? ' (cached)' : ''}`;
+  }
+
+  onnxBadgeEl.textContent = t.onnxLoaded ? 'ONNX WASM' : 'Templates';
+
+  const setCc = (id: string, ok: boolean) => {
+    const el = document.getElementById(id);
+    if (el) el.className = ok ? 'pill ok' : 'pill err';
+  };
+  setCc('cc-bk', t.crossChecks.blueKillsMatch);
+  setCc('cc-rk', t.crossChecks.redKillsMatch);
+  setCc('cc-bd', t.crossChecks.blueDeathsValid);
+  setCc('cc-rd', t.crossChecks.redDeathsValid);
+
+  for (const p of t.players) {
+    document.getElementById(`p-kda-${p.index}`)!.textContent = formatKdaValue(p.kda);
+    document.getElementById(`p-kda-st-${p.index}`)!.innerHTML = `<span class="pill ${p.kdaStatus}">${p.kdaStatus}</span>`;
+    document.getElementById(`p-lvl-${p.index}`)!.textContent = p.level !== null ? String(p.level) : '—';
+    document.getElementById(`p-lvl-st-${p.index}`)!.innerHTML = `<span class="pill ${p.levelStatus}">${p.levelStatus}</span>`;
   }
 }
 

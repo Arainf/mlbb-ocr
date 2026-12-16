@@ -10,9 +10,11 @@
     "server": "tsx server/ws.ts",
     "test": "vitest run",
     "test:watch": "vitest",
-    "harness": "tsx scripts/harness-cli.ts"
+    "harness": "tsx scripts/harness-cli.ts",
+    "export-glyphs": "tsx scripts/export-glyphs.ts"
   },
   "dependencies": {
+    "onnxruntime-web": "^1.31.1",
     "ws": "^8.18.0"
   },
   "devDependencies": {

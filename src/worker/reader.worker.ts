@@ -1,9 +1,11 @@
 /// <reference lib="webworker" />
 
+import { PlayerValidator } from '../shared/playerValidator.ts';
 import { cropRectToPixels, createDefaultProfile, normalizeProfile } from '../shared/profile.ts';
 import { RollingFrameStats } from '../shared/stats.ts';
 import {
   FIELD_NAMES,
+  PLAYER_COUNT,
   REGION_NAMES,
   type CropPreviewPayload,
   type FrameTelemetry,
@@ -13,11 +15,14 @@ import {
   type RgbaImage,
 } from '../shared/types.ts';
 import { HudPipeline, type FrameCrops } from './pipeline.ts';
+import { OnnxGlyphClassifier } from './read/onnxClassifier.ts';
+import { PlayerFieldReader, type PlayerCropInput } from './read/playerReader.ts';
 
 type WorkerInboundMessage =
   | { type: 'init'; profile: Profile; previews?: boolean }
   | { type: 'profile'; profile: Profile }
   | { type: 'setPreviews'; enabled: boolean }
+  | { type: 'loadOnnx'; buffer: ArrayBuffer }
   | { type: 'stream'; readable: ReadableStream<VideoFrame> }
   | { type: 'bitmap'; bitmap: ImageBitmap; t: number }
   | { type: 'reset' }
@@ -25,6 +30,9 @@ type WorkerInboundMessage =
 
 let profile: Profile = createDefaultProfile();
 let pipeline = new HudPipeline(profile);
+let playerReader = new PlayerFieldReader(profile.templates);
+let playerValidator = new PlayerValidator(profile.validation);
+const onnx = new OnnxGlyphClassifier();
 const stats = new RollingFrameStats(300);
 
 let previewsEnabled = true;
@@ -38,18 +46,18 @@ interface CropSurface {
   ctx: OffscreenCanvasRenderingContext2D;
 }
 
-const cropSurfaces: Partial<Record<RegionName, CropSurface>> = {};
+const cropSurfaces = new Map<string, CropSurface>();
 
-function getCropSurface(region: RegionName, w: number, h: number): CropSurface {
-  let surface = cropSurfaces[region];
+function getCropSurface(key: string, w: number, h: number): CropSurface {
+  let surface = cropSurfaces.get(key);
   if (!surface) {
     const canvas = new OffscreenCanvas(w, h);
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
     if (!ctx) {
-      throw new Error(`Failed to create 2D context for OffscreenCanvas (${region})`);
+      throw new Error(`Failed to create 2D context for OffscreenCanvas (${key})`);
     }
     surface = { canvas, ctx };
-    cropSurfaces[region] = surface;
+    cropSurfaces.set(key, surface);
   } else if (surface.canvas.width !== w || surface.canvas.height !== h) {
     surface.canvas.width = w;
     surface.canvas.height = h;
@@ -59,10 +67,10 @@ function getCropSurface(region: RegionName, w: number, h: number): CropSurface {
 
 function cropRegionFromSource(
   source: VideoFrame | ImageBitmap,
-  region: RegionName,
+  key: string,
   rect: PixelRect,
 ): RgbaImage {
-  const { ctx } = getCropSurface(region, rect.w, rect.h);
+  const { ctx } = getCropSurface(key, rect.w, rect.h);
   ctx.drawImage(source, rect.x, rect.y, rect.w, rect.h, 0, 0, rect.w, rect.h);
   const imgData = ctx.getImageData(0, 0, rect.w, rect.h);
   return {
@@ -72,15 +80,15 @@ function cropRegionFromSource(
   };
 }
 
-function processSourceFrame(
+async function processSourceFrame(
   source: VideoFrame | ImageBitmap,
   width: number,
   height: number,
   tMs: number,
-): void {
+): Promise<void> {
   const start = performance.now();
   const now = start;
-  const includePreviews = previewsEnabled && now - lastPreviewSentAt >= 66; // ~15 Hz preview updates
+  const includePreviews = previewsEnabled && now - lastPreviewSentAt >= 66;
   const scheduled = pipeline.getScheduledFields(tMs);
 
   const anchorRect = cropRectToPixels(profile.anchor, width, height);
@@ -88,7 +96,6 @@ function processSourceFrame(
     anchor: cropRegionFromSource(source, 'anchor', anchorRect),
   };
 
-  // Only crop fields scheduled for this frame (or all fields when sending throttled UI previews)
   for (const field of FIELD_NAMES) {
     if (scheduled.has(field) || includePreviews) {
       const rect = cropRectToPixels(profile.fields[field], width, height);
@@ -97,6 +104,39 @@ function processSourceFrame(
   }
 
   const result = pipeline.processCrops(crops, tMs);
+
+  // Phase 7: crop only the 2 scheduled KDA players per frame (+ levels at 1/s)
+  const playerInputs: PlayerCropInput[] = [];
+  if (result.hudVisible) {
+    const { kdaPlayers, readLevels } = playerReader.nextSchedule(tMs);
+    const kdaSet = new Set<number>(kdaPlayers);
+    for (let i = 0; i < PLAYER_COUNT; i++) {
+      const wantKda = kdaSet.has(i);
+      const wantLevel = readLevels;
+      if (!wantKda && !wantLevel) continue;
+      const inp: PlayerCropInput = { index: i };
+      if (wantKda) {
+        const rect = cropRectToPixels(profile.players[i].kda, width, height);
+        inp.kda = cropRegionFromSource(source, `p${i}_kda`, rect);
+      }
+      if (wantLevel) {
+        const rect = cropRectToPixels(profile.players[i].level, width, height);
+        inp.level = cropRegionFromSource(source, `p${i}_lvl`, rect);
+      }
+      playerInputs.push(inp);
+    }
+  }
+
+  const playerReads = result.hudVisible
+    ? onnx.isLoaded
+      ? await playerReader.readWithOptionalOnnx(playerInputs, profile.playerThresholds, onnx)
+      : playerReader.readSync(playerInputs, profile.playerThresholds)
+    : [];
+
+  const playerState = playerValidator.update(playerReads, tMs, result.hudVisible, {
+    blue: result.validated.blueKills.value,
+    red: result.validated.redKills.value,
+  });
 
   const elapsed = performance.now() - start;
   stats.record(elapsed, performance.now());
@@ -125,8 +165,11 @@ function processSourceFrame(
     droppedFrames,
     hudVisible: result.hudVisible,
     anchorSimilarity: result.anchorSimilarity,
+    onnxLoaded: onnx.isLoaded,
     reads: result.reads,
     validated: result.validated,
+    players: playerState.players,
+    crossChecks: playerState.crossChecks,
     wsUpdates: result.wsUpdates,
     previews,
   };
@@ -142,7 +185,7 @@ async function consumeVideoFrameStream(
   let latestFrame: VideoFrame | null = null;
   let pumping = false;
 
-  const pump = (): void => {
+  const pump = async (): Promise<void> => {
     if (pumping) return;
     pumping = true;
     try {
@@ -153,7 +196,7 @@ async function consumeVideoFrameStream(
           const width = frame.displayWidth || frame.codedWidth;
           const height = frame.displayHeight || frame.codedHeight;
           const tMs = typeof frame.timestamp === 'number' ? frame.timestamp / 1000 : performance.now();
-          processSourceFrame(frame, width, height, tMs);
+          await processSourceFrame(frame, width, height, tMs);
         } finally {
           frame.close();
         }
@@ -179,7 +222,7 @@ async function consumeVideoFrameStream(
         droppedFrames += 1;
       }
       latestFrame = value;
-      pump();
+      void pump();
     }
   } catch (err) {
     if (token === activeStreamToken) {
@@ -196,17 +239,19 @@ async function consumeVideoFrameStream(
     try {
       await reader.cancel();
     } catch {
-      // Ignore cancel errors on already closed stream
+      // Ignore cancel errors
     }
   }
 }
 
-self.onmessage = (ev: MessageEvent<WorkerInboundMessage>) => {
+self.onmessage = async (ev: MessageEvent<WorkerInboundMessage>) => {
   const msg = ev.data;
   switch (msg.type) {
     case 'init': {
       profile = normalizeProfile(msg.profile);
       pipeline = new HudPipeline(profile);
+      playerReader = new PlayerFieldReader(profile.templates);
+      playerValidator = new PlayerValidator(profile.validation);
       if (typeof msg.previews === 'boolean') previewsEnabled = msg.previews;
       stats.reset();
       droppedFrames = 0;
@@ -215,14 +260,31 @@ self.onmessage = (ev: MessageEvent<WorkerInboundMessage>) => {
     case 'profile': {
       profile = normalizeProfile(msg.profile);
       pipeline.setProfile(profile);
+      playerReader.setTemplates(profile.templates);
+      playerValidator.updateConfig(profile.validation);
       break;
     }
     case 'setPreviews': {
       previewsEnabled = msg.enabled;
       break;
     }
+    case 'loadOnnx': {
+      try {
+        await onnx.load(msg.buffer);
+        self.postMessage({ type: 'onnxStatus', loaded: true, message: 'Loaded glyphs.onnx (WASM)' });
+      } catch (err) {
+        self.postMessage({
+          type: 'onnxStatus',
+          loaded: false,
+          message: `ONNX load failed: ${err instanceof Error ? err.message : String(err)}`,
+        });
+      }
+      break;
+    }
     case 'reset': {
       pipeline.reset();
+      playerReader.reset();
+      playerValidator.reset();
       stats.reset();
       droppedFrames = 0;
       break;
@@ -247,7 +309,7 @@ self.onmessage = (ev: MessageEvent<WorkerInboundMessage>) => {
       }
       bitmapBusy = true;
       try {
-        processSourceFrame(msg.bitmap, msg.bitmap.width, msg.bitmap.height, msg.t);
+        await processSourceFrame(msg.bitmap, msg.bitmap.width, msg.bitmap.height, msg.t);
       } finally {
         msg.bitmap.close();
         bitmapBusy = false;

@@ -1,9 +1,12 @@
 import {
   FIELD_NAMES,
+  PLAYER_COUNT,
   type ColorThreshold,
   type CropRect,
   type FieldName,
+  type KdaValue,
   type PixelRect,
+  type PlayerCropPair,
   type Profile,
   type ValidationConfig,
 } from './types.ts';
@@ -20,6 +23,21 @@ export const DEFAULT_VALIDATION_CONFIG: ValidationConfig = {
   maxTurrets: 9,
   maxLords: 10,
 };
+
+function createDefaultPlayers(): PlayerCropPair[] {
+  const players: PlayerCropPair[] = [];
+  // 0..4 Blue team (left side scoreboard/HUD rows), 5..9 Red team (right side)
+  for (let i = 0; i < PLAYER_COUNT; i++) {
+    const isBlue = i < 5;
+    const row = i % 5;
+    const y = 0.24 + row * 0.095;
+    players.push({
+      kda: { x: isBlue ? 0.27 : 0.65, y, w: 0.065, h: 0.028 },
+      level: { x: isBlue ? 0.14 : 0.83, y, w: 0.022, h: 0.024 },
+    });
+  }
+  return players;
+}
 
 /**
  * Default 1920x1080 MLBB scoreboard crop profile.
@@ -53,6 +71,11 @@ export function createDefaultProfile(): Profile {
       blueLords: { r: 240, g: 240, b: 240, maxDist: 115, minLuma: 140 },
       redLords: { r: 240, g: 240, b: 240, maxDist: 115, minLuma: 140 },
     },
+    players: createDefaultPlayers(),
+    playerThresholds: {
+      kda: { r: 240, g: 240, b: 240, maxDist: 115, minLuma: 135 },
+      level: { r: 245, g: 245, b: 245, maxDist: 115, minLuma: 140 },
+    },
     templates: [],
     validation: { ...DEFAULT_VALIDATION_CONFIG },
   };
@@ -69,6 +92,15 @@ export function normalizeProfile(raw: Partial<Profile> | null | undefined): Prof
     thresholds[field] = { ...def.thresholds[field], ...(raw.thresholds?.[field] ?? {}) };
   }
 
+  const players: PlayerCropPair[] = [];
+  for (let i = 0; i < PLAYER_COUNT; i++) {
+    const src = Array.isArray(raw.players) ? raw.players[i] : undefined;
+    players.push({
+      kda: sanitizeRect(src?.kda, def.players[i].kda),
+      level: sanitizeRect(src?.level, def.players[i].level),
+    });
+  }
+
   return {
     name: typeof raw.name === 'string' && raw.name.trim() ? raw.name : def.name,
     aspect: typeof raw.aspect === 'string' && raw.aspect.trim() ? raw.aspect : def.aspect,
@@ -76,6 +108,11 @@ export function normalizeProfile(raw: Partial<Profile> | null | undefined): Prof
     anchor: sanitizeRect(raw.anchor, def.anchor),
     anchorRef: raw.anchorRef ?? null,
     thresholds,
+    players,
+    playerThresholds: {
+      kda: { ...def.playerThresholds.kda, ...(raw.playerThresholds?.kda ?? {}) },
+      level: { ...def.playerThresholds.level, ...(raw.playerThresholds?.level ?? {}) },
+    },
     templates: Array.isArray(raw.templates) ? raw.templates : [],
     validation: { ...def.validation, ...(raw.validation ?? {}) },
   };
@@ -143,10 +180,6 @@ export function parseTimerString(raw: string): number | null {
   return mins * 60 + secs;
 }
 
-/**
- * Parse team gold string into integer gold.
- * Supports formats like "12.4k" -> 12400, "12k" -> 12000, "850" -> 850, "12400" -> 12400.
- */
 export function parseGoldString(raw: string): number | null {
   const s = raw.trim().toLowerCase();
   if (!s) return null;
@@ -170,6 +203,33 @@ export function formatGoldValue(gold: number | null): string {
     return `${(gold / 1000).toFixed(1)}k`;
   }
   return String(Math.round(gold));
+}
+
+/**
+ * Parse KDA strictly by splitting on '/' into exactly three non-negative integers.
+ * Never parses KDA as a single number.
+ */
+export function parseKdaString(raw: string): KdaValue | null {
+  const parts = raw.trim().split('/');
+  if (parts.length !== 3) return null;
+  if (!parts.every((p) => /^\d{1,2}$/.test(p))) return null;
+  return {
+    k: Number(parts[0]),
+    d: Number(parts[1]),
+    a: Number(parts[2]),
+  };
+}
+
+export function formatKdaValue(kda: KdaValue | null): string {
+  if (!kda) return '—';
+  return `${kda.k}/${kda.d}/${kda.a}`;
+}
+
+export function parseLevelString(raw: string): number | null {
+  const s = raw.trim();
+  if (!/^\d{1,2}$/.test(s)) return null;
+  const n = Number(s);
+  return n >= 1 && n <= 15 ? n : null;
 }
 
 export function formatFieldValue(field: FieldName, value: number | null): string {

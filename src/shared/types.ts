@@ -36,6 +36,8 @@ export const REGION_NAMES: readonly RegionName[] = [
   'anchor',
 ] as const;
 
+export const PLAYER_COUNT = 10;
+
 /** Target read rates (Hz) per field from Phase 6 spec. */
 export const FIELD_READ_RATES_HZ: Record<FieldName, number> = {
   timer: 4,
@@ -63,6 +65,11 @@ export interface PixelRect {
   y: number;
   w: number;
   h: number;
+}
+
+export interface PlayerCropPair {
+  kda: CropRect;
+  level: CropRect;
 }
 
 export interface ColorThreshold {
@@ -95,7 +102,8 @@ export type GlyphLabel =
   | '9'
   | ':'
   | 'k'
-  | '.';
+  | '.'
+  | '/';
 
 export const GLYPH_LABELS: readonly GlyphLabel[] = [
   '0',
@@ -111,6 +119,7 @@ export const GLYPH_LABELS: readonly GlyphLabel[] = [
   ':',
   'k',
   '.',
+  '/',
 ] as const;
 
 export const GLYPH_WIDTH = 16;
@@ -126,24 +135,13 @@ export interface GlyphTemplate {
 }
 
 export interface ValidationConfig {
-  /** Minimum confidence for a single-frame fast-path acceptance. */
   highConfidenceThreshold: number;
-  /** Minimum confidence for a read to be considered a candidate at all. */
   minConfidenceThreshold: number;
-  /** Milliseconds a field can stay held before becoming stale. */
   staleAfterMs: number;
-  /** Max allowed single-step timer jump (seconds) without 2-frame agreement. */
   maxTimerStepSec: number;
-  /** Max allowed single-step kill jump before holding. */
   maxKillJump: number;
-  /**
-   * Whether the HUD displays total earned gold (monotonic) vs current spendable gold.
-   * Only enforce "never goes back" on gold when true.
-   */
   goldIsEarned: boolean;
-  /** Upper bound for team turrets destroyed (MLBB has 9 outer/inner/inhibitor turrets). */
   maxTurrets: number;
-  /** Upper bound for lords slain in a match. */
   maxLords: number;
 }
 
@@ -154,6 +152,12 @@ export interface Profile {
   anchor: CropRect;
   anchorRef: AnchorReference | null;
   thresholds: Record<FieldName, ColorThreshold>;
+  /** 10 players: 0..4 = Blue team, 5..9 = Red team. */
+  players: PlayerCropPair[];
+  playerThresholds: {
+    kda: ColorThreshold;
+    level: ColorThreshold;
+  };
   templates: GlyphTemplate[];
   validation: ValidationConfig;
 }
@@ -167,6 +171,30 @@ export interface FieldReadResult {
   skipped: boolean;
 }
 
+export interface KdaValue {
+  k: number;
+  d: number;
+  a: number;
+}
+
+export interface PlayerReadResult {
+  index: number;
+  kda?: {
+    raw: string;
+    value: KdaValue | null;
+    confidence: number;
+    ms: number;
+    skipped: boolean;
+  };
+  level?: {
+    raw: string;
+    value: number | null;
+    confidence: number;
+    ms: number;
+    skipped: boolean;
+  };
+}
+
 export type FieldStatus = 'ok' | 'held' | 'stale' | 'hidden';
 
 export interface ValidatedFieldState {
@@ -176,6 +204,23 @@ export interface ValidatedFieldState {
   t: number;
   confidence: number;
   raw: string;
+}
+
+export interface ValidatedPlayerState {
+  index: number;
+  team: 'blue' | 'red';
+  kda: KdaValue | null;
+  kdaStatus: FieldStatus;
+  level: number | null;
+  levelStatus: FieldStatus;
+  t: number;
+}
+
+export interface TeamCrossCheck {
+  blueKillsMatch: boolean;
+  redKillsMatch: boolean;
+  blueDeathsValid: boolean;
+  redDeathsValid: boolean;
 }
 
 export interface WsFieldMessage {
@@ -188,7 +233,6 @@ export interface WsFieldMessage {
 export interface CropPreviewPayload {
   width: number;
   height: number;
-  /** RGBA pixel buffer. */
   rgba: Uint8ClampedArray;
 }
 
@@ -201,8 +245,11 @@ export interface FrameTelemetry {
   droppedFrames: number;
   hudVisible: boolean;
   anchorSimilarity: number;
+  onnxLoaded: boolean;
   reads: Record<FieldName, FieldReadResult>;
   validated: Record<FieldName, ValidatedFieldState>;
+  players: ValidatedPlayerState[];
+  crossChecks: TeamCrossCheck;
   wsUpdates: WsFieldMessage[];
   previews?: Partial<Record<RegionName, CropPreviewPayload>>;
 }
